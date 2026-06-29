@@ -1,0 +1,14 @@
+# python_tool 开发依赖
+# pip install -r requirements-dev.txt
+# 仅供开发 / 调试使用,运行时不需要
+
+# 测试
+pytest>=7.0
+pytest-cov>=4.0
+
+# 代码质量 (项目当前不强制,推荐本地用)
+flake8>=6.0
+mypy>=1.0
+
+# 验证码 OCR (web_brute --vcode 场景按需)
+# ddddocr>=1.5

@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "darkhunter"
+version = "1.0.0"
+description = "DarkHunter - 漏扫探测+弱口令爆破一体化安全工具 (自写协议 + ThreadPool + per-worker jitter)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+authors = [
+    {name = "DarkHunter maintainers"},
+]
+keywords = ["recon", "brute-force", "pentest", "vulnerability-scanner", "security-tools", "authorized-testing-only"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+]
+dependencies = [
+    "paramiko>=3.0",
+    "urllib3>=1.21",
+]
+
+# console_scripts: `pip install -e .` 后注册 11 个子工具 + 1 个顶层 darkhunter
+[project.scripts]
+darkhunter      = "darkhunter:main"
+scan-host       = "recon.scan_host:main"
+scan-port       = "recon.scan_port:main"
+scan-dir        = "recon.scan_dir:main"
+scan-subdomain  = "recon.scan_subdomain:main"
+scan-ip2domain  = "recon.scan_ip2domain:main"
+scan-fingerprint = "recon.scan_fingerprint:main"
+mysql-brute     = "brute.mysql_brute:main"
+redis-brute     = "brute.redis_brute:main"
+ssh-brute       = "brute.ssh_brute:main"
+web-brute       = "brute.web_brute:main"
+brute-reuse     = "brute.brute_reuse:main"
+
+# 包发现: setuptools find_packages + py-modules (顶层 darkhunter.py)
+# recon/tools 和 brute/tools 的 __init__.py 用 importlib 把模块挂到 sys.modules
+# - pip install -e 后, 任何目录跑子工具都能找到 setting / tools / recon / brute
+[tool.setuptools]
+py-modules = [
+    "darkhunter",
+]
+packages = [
+    "setting",
+    "tools",
+    "recon",
+    "recon.tools",
+    "brute",
+    "brute.tools",
+]
+
+# 排除无关文件 / 编辑器临时文件
+[tool.setuptools.exclude-package-data]
+"*" = ["test_*.txt", "test_*.log", "*.pin", "*.locked"]

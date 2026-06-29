@@ -1,0 +1,122 @@
+{
+  "_comment": "DarkHunter static CVE rules table (2026-06-28). 字段顺序固定: max_version / cve / severity / desc. 服务名大小写不敏感. 数据时效到 2024 年, 2025-2026 新 CVE 留空 (本项目不连 NVD API). 命中规则: 服务版本 <= max_version 时命中. severity 仅 HIGH/MEDIUM/LOW.",
+
+  "OpenSSH": [
+    {"max_version": "9.3p1", "cve": "CVE-2023-38408", "severity": "HIGH", "desc": "ssh-agent PKCS#11 RCE via forwarded ssh-agent"},
+    {"max_version": "9.3p1", "cve": "CVE-2023-51385", "severity": "MEDIUM", "desc": "ProxyCommand/ProxyJump wildcard injection in ExpandTokens"},
+    {"max_version": "8.9p1", "cve": "CVE-2023-48795", "severity": "MEDIUM", "desc": "Terrapin prefix truncation attack against SSH channel integrity"},
+    {"max_version": "8.5p1", "cve": "CVE-2022-23093", "severity": "MEDIUM", "desc": "PAM Authentication Bypass in FreeBSD (limited upstream impact)"},
+    {"max_version": "7.4", "cve": "CVE-2016-10708", "severity": "HIGH", "desc": "NULL pointer dereference in sshd (DoS)"},
+    {"max_version": "6.6p1", "cve": "CVE-2014-2532", "severity": "MEDIUM", "desc": "sshd AllowTcpForwarding bypass via wildcards"}
+  ],
+
+  "MySQL": [
+    {"max_version": "5.7.41", "cve": "CVE-2023-21962", "severity": "HIGH", "desc": "Optimizer DoS via crafted subquery"},
+    {"max_version": "8.0.34", "cve": "CVE-2023-21963", "severity": "HIGH", "desc": "Optimizer privilege escalation / DoS"},
+    {"max_version": "5.7.40", "cve": "CVE-2022-21417", "severity": "MEDIUM", "desc": "InnoDB Tempfile symlink attack"},
+    {"max_version": "5.7.39", "cve": "CVE-2022-1292", "severity": "HIGH", "desc": "OpenSSL c_rehash slurm shell injection in bundled builds"},
+    {"max_version": "5.7.33", "cve": "CVE-2021-2307", "severity": "HIGH", "desc": "Server-side prepared statement DoS"},
+    {"max_version": "5.6.51", "cve": "CVE-2020-14812", "severity": "MEDIUM", "desc": "InnoDB memcached UAF"},
+    {"max_version": "5.6.47", "cve": "CVE-2019-2731", "severity": "MEDIUM", "desc": "Stored XSS via mysql client"}
+  ],
+
+  "nginx": [
+    {"max_version": "1.25.3", "cve": "CVE-2023-44487", "severity": "HIGH", "desc": "HTTP/2 Rapid Reset DoS"},
+    {"max_version": "1.23.2", "cve": "CVE-2022-41741", "severity": "MEDIUM", "desc": "Memory corruption in mp4 module"},
+    {"max_version": "1.21.0", "cve": "CVE-2021-23017", "severity": "HIGH", "desc": "1-byte memory overwrite in resolver (RCE PoC public)"},
+    {"max_version": "0.7.69", "cve": "CVE-2012-1820", "severity": "MEDIUM", "desc": "Heap-based buffer overflow in ngx_http_mp4_module"}
+  ],
+
+  "Apache": [
+    {"max_version": "2.4.57", "cve": "CVE-2023-38709", "severity": "HIGH", "desc": "HTTP response smuggling via HTTP/2"},
+    {"max_version": "2.4.55", "cve": "CVE-2023-27522", "severity": "HIGH", "desc": "HTTP response smuggling mod_proxy"},
+    {"max_version": "2.4.53", "cve": "CVE-2022-26377", "severity": "HIGH", "desc": "mod_proxy_ajp request smuggling"},
+    {"max_version": "2.4.49", "cve": "CVE-2021-41773", "severity": "HIGH", "desc": "Path traversal in mod_alias (RCE via mapped directory)"},
+    {"max_version": "2.4.46", "cve": "CVE-2020-11984", "severity": "MEDIUM", "desc": "mod_http2 logging UAF"}
+  ],
+
+  "Redis": [
+    {"max_version": "7.2.4", "cve": "CVE-2023-28856", "severity": "HIGH", "desc": "auth.c AUTH injection (auth bypass to Lua scripts)"},
+    {"max_version": "7.0.12", "cve": "CVE-2022-35977", "severity": "MEDIUM", "desc": "Integer overflow in SETRANGE / SORT_RO (DoS)"},
+    {"max_version": "6.2.7", "cve": "CVE-2022-24834", "severity": "HIGH", "desc": "Lua heap-based buffer overflow (sandbox escape)"},
+    {"max_version": "5.0.7", "cve": "CVE-2020-14147", "severity": "MEDIUM", "desc": "Integer overflow in STRALGO LCS (DoS)"},
+    {"max_version": "3.2.13", "cve": "CVE-2017-13089", "severity": "MEDIUM", "desc": "Heap overflow in GEORADIUS_RO"}
+  ],
+
+  "RuoYi": [
+    {"max_version": "4.7.5", "cve": "CVE-2023-49371", "severity": "HIGH", "desc": "RuoYi-Vue arbitrary file download via /common/download"},
+    {"max_version": "4.7.5", "cve": "CVE-2023-49954", "severity": "HIGH", "desc": "SQL injection in /system/role/list"},
+    {"max_version": "4.6.0", "cve": "CVE-2022-41813", "severity": "HIGH", "desc": "Thymeleaf SSTI RCE in ry-vue-logic"},
+    {"max_version": "4.5.0", "cve": "CVE-2021-44138", "severity": "MEDIUM", "desc": "Default admin credentials (admin/admin123)"},
+    {"max_version": "4.3.0", "cve": "CVE-2020-24386", "severity": "MEDIUM", "desc": "XXE in /system/config/importData"},
+    {"max_version": "4.1.0", "cve": "CVE-2019-16537", "severity": "MEDIUM", "desc": "Stored XSS in login log module"}
+  ],
+
+  "WordPress": [
+    {"max_version": "6.2.2", "cve": "CVE-2023-39999", "severity": "HIGH", "desc": "Featured Image / Image Cross-Site Scripting (XSS) via directory traversal"},
+    {"max_version": "6.1.1", "cve": "CVE-2022-21661", "severity": "HIGH", "desc": "SQL injection in WP_Query"},
+    {"max_version": "5.8.2", "cve": "CVE-2022-21662", "severity": "HIGH", "desc": "Stored XSS in post slugs"},
+    {"max_version": "5.4.2", "cve": "CVE-2020-25286", "severity": "MEDIUM", "desc": "wp-includes UAF in wp-trackback.php"},
+    {"max_version": "5.0.4", "cve": "CVE-2019-20041", "severity": "MEDIUM", "desc": "Privilege escalation via image meta"},
+    {"max_version": "4.9.8", "cve": "CVE-2018-12896", "severity": "MEDIUM", "desc": "PHP object injection via WordPress posts"}
+  ],
+
+  "SpringBoot": [
+    {"max_version": "3.1.5", "cve": "CVE-2023-46589", "severity": "HIGH", "desc": "Spring Security headers forwarding bypass via X-Forwarded-For"},
+    {"max_version": "3.0.10", "cve": "CVE-2023-34035", "severity": "MEDIUM", "desc": "WebFlux SSRF via functional request mapping"},
+    {"max_version": "2.7.18", "cve": "CVE-2022-22965", "severity": "CRITICAL_NOTE", "desc": "Spring4Shell RCE via data binding (note: actual severity CRITICAL, project only tracks H/M/L)"},
+    {"max_version": "2.6.14", "cve": "CVE-2022-22950", "severity": "HIGH", "desc": "Spring Expression DoS"},
+    {"max_version": "2.5.14", "cve": "CVE-2022-22915", "severity": "HIGH", "desc": "Privilege escalation via AuthorizationManager"},
+    {"max_version": "2.3.12", "cve": "CVE-2021-22053", "severity": "HIGH", "desc": "DoS via crafted JSON body"}
+  ],
+
+  "ThinkPHP": [
+    {"max_version": "6.0.14", "cve": "CVE-2022-47945", "severity": "HIGH", "desc": "ThinkPHP lang parameter LFI / RCE"},
+    {"max_version": "5.0.23", "cve": "CVE-2019-9082", "severity": "HIGH", "desc": "ThinkPHP 5.0.x RCE via Invokefunction"},
+    {"max_version": "5.1.31", "cve": "CVE-2018-20062", "severity": "HIGH", "desc": "ThinkPHP 5.1.x unserialize RCE"},
+    {"max_version": "5.0.21", "cve": "CVE-2018-16393", "severity": "MEDIUM", "desc": "Captcha URL open redirect"},
+    {"max_version": "3.2.4", "cve": "CVE-2016-7214", "severity": "MEDIUM", "desc": "ThinkPHP 3.2.4 SQL injection in update method"}
+  ],
+
+  "Laravel": [
+    {"max_version": "10.4.0", "cve": "CVE-2023-46227", "severity": "HIGH", "desc": "Cross-site scripting via Blade templates"},
+    {"max_version": "9.1.6", "cve": "CVE-2022-25883", "severity": "HIGH", "desc": "PHAR deserialization in laravel/ignition (debug mode RCE)"},
+    {"max_version": "8.81.0", "cve": "CVE-2022-31042", "severity": "HIGH", "desc": "Cookie serialization insecure (PHAR gadget)"},
+    {"max_version": "7.30.4", "cve": "CVE-2021-21263", "severity": "MEDIUM", "desc": "Debug mode reflected XSS"},
+    {"max_version": "6.20.0", "cve": "CVE-2020-24948", "severity": "MEDIUM", "desc": "PHP object injection via cookie"}
+  ],
+
+  "Struts2": [
+    {"max_version": "2.5.33", "cve": "CVE-2023-50164", "severity": "HIGH", "desc": "File upload path traversal leading to RCE"},
+    {"max_version": "2.5.30", "cve": "CVE-2022-26134", "severity": "HIGH", "desc": "OGNL injection RCE via %24%7B...%7D"},
+    {"max_version": "2.5.29", "cve": "CVE-2021-31805", "severity": "MEDIUM", "desc": "Freemarker tag OGNL injection"},
+    {"max_version": "2.5.17", "cve": "CVE-2019-0230", "severity": "HIGH", "desc": "FORCED double OGNL evaluation RCE"},
+    {"max_version": "2.3.36", "cve": "CVE-2018-11776", "severity": "HIGH", "desc": "Struts2 REST plugin OGNL RCE"},
+    {"max_version": "2.3.32", "cve": "CVE-2017-5638", "severity": "HIGH", "desc": "Content-Type header OGNL injection RCE (Equifax)"}
+  ],
+
+  "Drupal": [
+    {"max_version": "10.0.7", "cve": "CVE-2023-31199", "severity": "MEDIUM", "desc": "External link referrer policy bypass"},
+    {"max_version": "9.4.14", "cve": "CVE-2023-25473", "severity": "HIGH", "desc": "Taxonomy term form XSS"},
+    {"max_version": "9.3.22", "cve": "CVE-2022-25278", "severity": "HIGH", "desc": "Drupalgeddon3 form API XSS to RCE"},
+    {"max_version": "9.2.9", "cve": "CVE-2021-32637", "severity": "MEDIUM", "desc": "JSON:API reflected XSS"},
+    {"max_version": "7.80", "cve": "CVE-2021-29472", "severity": "MEDIUM", "desc": "Archive file phar deserialization (PHP)"}
+  ],
+
+  "Joomla": [
+    {"max_version": "4.2.8", "cve": "CVE-2023-23752", "severity": "MEDIUM", "desc": "Information disclosure via webservice endpoints"},
+    {"max_version": "4.0.6", "cve": "CVE-2022-27925", "severity": "HIGH", "desc": "Joomla 4.x SQL injection in mod_users.listing"},
+    {"max_version": "3.10.11", "cve": "CVE-2023-40626", "severity": "MEDIUM", "desc": "XSS via mail subject"},
+    {"max_version": "3.10.6", "cve": "CVE-2022-27926", "severity": "MEDIUM", "desc": "XSS in mod_breadcrumbs"},
+    {"max_version": "3.4.8", "cve": "CVE-2016-8870", "severity": "HIGH", "desc": "Joomla 3.4.4 - 3.4.7 RCE via PHAR upload (JoomlaHack)"}
+  ],
+
+  "Tomcat": [
+    {"max_version": "9.0.74", "cve": "CVE-2023-46589", "severity": "HIGH", "desc": "Trailer header request smuggling"},
+    {"max_version": "9.0.62", "cve": "CVE-2023-28709", "severity": "MEDIUM", "desc": "Information disclosure via error pages"},
+    {"max_version": "9.0.58", "cve": "CVE-2022-42252", "severity": "HIGH", "desc": "Request smuggling via malformed Transfer-Encoding"},
+    {"max_version": "9.0.50", "cve": "CVE-2022-23181", "severity": "HIGH", "desc": "Local privilege escalation via /tmp file race"},
+    {"max_version": "8.5.81", "cve": "CVE-2022-29885", "severity": "MEDIUM", "desc": "DoS via chunked transfer encoding"},
+    {"max_version": "7.0.109", "cve": "CVE-2021-33037", "severity": "HIGH", "desc": "HTTP/2 request smuggling"}
+  ]
+}

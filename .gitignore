@@ -1,0 +1,109 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# ===== venv =====
+venv/
+env/
+ENV/
+.venv/
+
+# ===== pytest / coverage =====
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+.hypothesis/
+
+# ===== mypy / linters =====
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+.flake8
+.isort.cfg.bak
+
+# ===== IDE =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ===== OS temp =====
+Thumbs.db
+desktop.ini
+
+# ===== DarkHunter project-specific =====
+
+# 运行时测试产物 (--output 落盘结果)
+test_*.txt
+test_*.log
+alive_*.txt
+open_ports_*.txt
+scan_*.txt
+brute_*.txt
+_*_out.txt
+*.pin
+*.locked
+*.runtime.log
+
+# 顶层凭据文件 (用户需自行提供)
+passwd.txt
+user.txt
+web_passwd.txt
+sys_name.txt
+
+# 扫描/爆破落盘结果 (含内部网段,含已脱敏凭据命中)
+.66_ports.txt
+_test_hits_p.txt
+alive.txt
+found_ssh.txt
+found_web.txt
+hits-88.88.txt
+tmp_r7_case*.txt
+baseline_v0.txt
+
+# 测试开发残渣 (解码 base64 探针、临时脚本)
+_chk.b64
+_t.py
+_t2.py
+stderr.txt
+stdout.txt
+
+# 根目录散落的早期调优/对比残渣 (verify_*.py 才是 verify contract 真值源)
+baseline_*.py
+check_*.py
+compare_*.py
+final_compare.py
+enrich_wordlists.py
+
+# 探针测试输出日志
+/scan_*.log
+/darkhunter.log

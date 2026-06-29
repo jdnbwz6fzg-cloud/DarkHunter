@@ -1,0 +1,12 @@
+# python_tool 运行时依赖
+# 与 pyproject.toml [project.dependencies] 保持一致 — 此文件用于 venv / pip install -r 场景
+
+# SSH 客户端 (brute/ssh_brute.py 必需)
+paramiko>=3.0
+
+# HTTP 客户端 (brute/tools/web_*.py + brute/tools/proxy_89ip.py)
+# 1.21+ 即可,实测兼容 1.26.x (Py3.8) 和 2.x (Py3.12)
+urllib3>=1.21
+
+# 注:不依赖 requests (2026/6 重构: web 模块全部走 urllib3)
+# 注:不依赖 ddddocr / OpenCV 等 — 仅 brute/web_brute.py --vcode 场景按需安装
