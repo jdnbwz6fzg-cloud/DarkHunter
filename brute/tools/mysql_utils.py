@@ -25,6 +25,7 @@ import time
 
 from .login_result import LoginResult, LoginStatus
 from .mysql_raw_client import MysqlAuthError, MysqlError, MysqlRawClient
+from tools.result_writer import mask_credential
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,9 @@ def try_mysql_login(host, port, user, password, timeout=3, delay=0,
             # WinError 10053 → 误判为 UNREACHABLE,造成密码对的弱口令被漏报。
             # 改用 greeting packet 自带的 server_version(更稳)。
             version = rt.server_version or 'unknown'
-        msg = f"[+] {host}:{port} 存在弱口令! 用户名: {user} | 密码: {password} | 版本: {version}"
+        # §2.4 + §6.1: 业务命中 msg 必走 mask_credential,避免 password 进 log/stdout/落盘
+        # 源端遮蔽而非依赖 brute_runner H3 兜底 (兜底 pattern '密码:' 显式触发,这里主动)
+        msg = f"[+] {host}:{port} 存在弱口令! 用户名: {user} | 密码: {mask_credential(password)} | 版本: {version}"
         return LoginResult(status=LoginStatus.SUCCESS, password=password, error_msg=msg)
     except MysqlAuthError as e:
         return LoginResult(status=LoginStatus.DENIED, password=password, error_msg=str(e))

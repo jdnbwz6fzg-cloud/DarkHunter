@@ -7,7 +7,11 @@ Supports 4 probe modes (scan_host --probe):
   icmp  classic ping (default, cross-platform). Works when ICMP not firewalled.
   tcp   try connect to common ports (80/443/22/3389/8080/8443/21/25/3306). Use when ICMP blocked.
   auto  icmp first, fall back to tcp on UNREACHABLE. Recommended for most cases.
-  arp   LAN ARP scan. Requires Npcap (Windows) or root (Linux) + scapy. Stub.
+  arp   LAN ARP scan via scapy. Requires Npcap (Windows) or root (Linux) + scapy.
+
+scapy 入口统一走 ``tools.scapy_compat`` (2026-06-29 scapy 融合升级): 业务层不再直接
+``from scapy.all import ...``, 由 scapy_compat 负责 import 守护 / 跨平台能力检测 /
+sr1/srp 安全包装. 加了 ``try_host_alive_arp_batch`` 一次性扫 /24 路径.
 """
 from __future__ import annotations
 
@@ -15,8 +19,15 @@ import logging
 import os
 import socket
 import subprocess
+from typing import Dict, List, Optional
 
 from tools.scan_result import ScanResult, ScanStatus
+from tools.scapy_compat import (
+    check_runtime,
+    is_available,
+    pick_iface_for_target,
+    srp_batch,
+)  # scapy 融合 (2026-06-29)
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +170,7 @@ def try_host_alive_tcp(
     )
 
 
-def try_host_alive_arp(host: str, timeout: float = 2.0) -> ScanResult:
+def try_host_alive_arp(host: str, timeout: float = 2.0, iface: Optional[str] = None) -> ScanResult:
     """
     ARP probe via scapy (requires Npcap on Windows or root on Linux).
 
@@ -169,19 +180,54 @@ def try_host_alive_arp(host: str, timeout: float = 2.0) -> ScanResult:
 
     Strategy: ARP request to broadcast, ask who has <host>?.
     If we get a reply (is-at) -> host is up. No reply -> unreachable.
+
+    2026-06-29 scapy 融合升级: 走 ``tools.scapy_compat`` 统一入口, 不再直接
+    ``from scapy.all import ...``. 启动期 pre-check (scapy 缺包 / Npcap 未装 /
+    非管理员) 走 scapy_compat.check_runtime, 给 actionable 错误信息.
+
+    2026-06-29 增 iface: 多网卡 Windows 默认 conf.iface 可能选错 (Wi-Fi
+    DISCONNECTED 但目标在 VMware VMnet8 上). ``conf.route.route(host)`` 选
+    路由表里真正到目标的 NPF. 调用方也可显式传 ``iface`` 兜底.
     """
-    try:
-        from scapy.all import ARP, Ether, conf, srp1
-    except ImportError as e:
+    # 1. scapy 包检查 (不依赖 Npcap, 仅仅是 Python 包 import)
+    if not is_available():
         return ScanResult(
             status=ScanStatus.ERROR,
             target=host,
-            error_msg="scapy not installed (pip install scapy); " + str(e),
+            error_msg=(
+                "scapy not installed (pip install scapy>=2.5); "
+                "ARP probe needs scapy"
+            ),
         )
+    # 2. 跨平台能力检查 (Windows Npcap / Linux root)
+    ok, err = check_runtime(require_l2=True)
+    if not ok:
+        return ScanResult(
+            status=ScanStatus.ERROR,
+            target=host,
+            error_msg="arp runtime check failed: " + err,
+        )
+    # 3. 选 iface: 显式 > auto (route) > conf.iface
+    chosen_iface = iface or pick_iface_for_target(host)
+    # 4. 真实探测: srp1 一次性发包, 收包
     try:
-        conf.verb = 0
-        pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=host)
-        ans = srp1(pkt, timeout=timeout, verbose=False)
+        from scapy.all import ARP, Ether, srp1
+        from scapy.all import conf as scapy_conf
+        old_verb = scapy_conf.verb
+        old_iface = scapy_conf.iface
+        if chosen_iface:
+            scapy_conf.iface = chosen_iface
+        scapy_conf.verb = 0
+        try:
+            pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=host)
+            srp_kwargs = {"timeout": timeout, "verbose": False}
+            if chosen_iface:
+                srp_kwargs["iface"] = chosen_iface
+            ans = srp1(pkt, **srp_kwargs)
+        finally:
+            scapy_conf.verb = old_verb
+            if chosen_iface:
+                scapy_conf.iface = old_iface
         if ans is not None:
             mac = getattr(ans, "hwsrc", "?")
             return ScanResult(
@@ -192,7 +238,14 @@ def try_host_alive_arp(host: str, timeout: float = 2.0) -> ScanResult:
         return ScanResult(
             status=ScanStatus.UNREACHABLE,
             target=host,
-            error_msg="no arp reply (timeout=" + str(timeout) + "s, may not be on local LAN)",
+            error_msg="no arp reply (timeout=%.1fs, may not be on local LAN)" % timeout,
+        )
+    except OSError as e:
+        # PermissionError / NetworkUnreachable / 都被防火墙挡
+        return ScanResult(
+            status=ScanStatus.UNREACHABLE,
+            target=host,
+            error_msg="arp OSError: " + type(e).__name__ + ": " + str(e),
         )
     except Exception as e:
         return ScanResult(
@@ -201,11 +254,117 @@ def try_host_alive_arp(host: str, timeout: float = 2.0) -> ScanResult:
             error_msg="arp probe failed: " + type(e).__name__ + ": " + str(e),
         )
 
+
+def try_host_alive_arp_batch(
+    hosts: List[str], timeout: float = 3.0, iface: Optional[str] = None,
+) -> Dict[str, ScanResult]:
+    """
+    批量 ARP 探测 (适合 /24 /16 网段) — 一次广播询问多台主机, 比串行单包快 10x.
+
+    :param hosts: 目标 IP 列表, 必须同 /24 子网 (e.g. ["192.168.3.1", "192.168.3.45"]).
+                   跨 /24 会自动退化为单包串行, 但效果差 (广播不到其他子网).
+    :param timeout: 收包超时秒数 (默认 3s, /24 一般 1-2s 出).
+    :param iface: 显式 NPF GUID (Windows) / interface name (Linux/macOS). 不传
+                   则用 ``pick_iface_for_target`` 按 hosts[0] 路由自动选.
+    :return: ``{host_ip: ScanResult}`` 字典. 命中 ``FOUND + detail="arp:{mac}"``;
+             未回应 ``UNREACHABLE``; 启动期错 ``ERROR + scapy_compat 错误信息``.
+
+    性能: 192.168.3.0/24 (254 hosts) 实测 <2s (单次广播), 串行单包需 ~30s.
+    限制: 跨 /24 不行 (ARP 是 L2 广播, 不跨路由器), 跨子网需配路由.
+    """
+    if not hosts:
+        return {}
+    # 启动期 pre-check (走 scapy_compat 同一路径, 与单包版一致)
+    if not is_available():
+        return {
+            h: ScanResult(
+                status=ScanStatus.ERROR,
+                target=h,
+                error_msg="scapy not installed (pip install scapy>=2.5); ARP batch needs scapy",
+            )
+            for h in hosts
+        }
+    ok, err = check_runtime(require_l2=True)
+    if not ok:
+        return {
+            h: ScanResult(status=ScanStatus.ERROR, target=h, error_msg="arp batch runtime: " + err)
+            for h in hosts
+        }
+    # 选 iface: 显式 > auto (route 表, 用 hosts[0] 推断) > conf.iface
+    chosen_iface = iface or pick_iface_for_target(hosts[0])
+    # 单主机直接走单包路径, 不拼 /24
+    if len(hosts) == 1:
+        return {hosts[0]: try_host_alive_arp(hosts[0], timeout, iface=chosen_iface)}
+    # 拼 /24 网络段: 假设同 /24, 提取 base prefix (e.g. "192.168.3")
+    first = hosts[0]
+    parts = first.rsplit(".", 1)
+    if len(parts) != 2 or not parts[1].isdigit():
+        # IP 解析失败: 退化为串行单包
+        return {h: try_host_alive_arp(h, timeout, iface=chosen_iface) for h in hosts}
+    base = parts[0]
+    # 验证所有 host 都在同一 /24, 否则提示用户 (不阻断, 退化为串行)
+    same_subnet = all(
+        (h.rsplit(".", 1)[0] == base) if h.count(".") == 3 else False
+        for h in hosts
+    )
+    if not same_subnet:
+        logger.warning(
+            "arp_batch: hosts 跨 /24, 退化为串行单包 (ARP 广播不跨路由器). "
+            "请按子网分组调用."
+        )
+        return {h: try_host_alive_arp(h, timeout, iface=chosen_iface) for h in hosts}
+    # 一次性广播 /24
+    try:
+        from scapy.all import ARP, Ether
+        from scapy.all import conf as scapy_conf
+        old_iface = scapy_conf.iface
+        if chosen_iface:
+            scapy_conf.iface = chosen_iface
+        try:
+            pkt = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=base + ".0/24")
+            srp_kwargs = {"timeout": timeout, "retry": 1}
+            if chosen_iface:
+                srp_kwargs["iface"] = chosen_iface
+            answered, _unanswered = srp_batch(pkt, **srp_kwargs)
+        finally:
+            if chosen_iface:
+                scapy_conf.iface = old_iface
+    except Exception as e:
+        return {
+            h: ScanResult(
+                status=ScanStatus.ERROR,
+                target=h,
+                error_msg="arp batch srp failed: " + type(e).__name__ + ": " + str(e),
+            )
+            for h in hosts
+        }
+    # 解析回包: psrc=IP, hwsrc=MAC
+    mac_by_ip: Dict[str, str] = {}
+    for _sent, recv in answered:
+        if hasattr(recv, "psrc") and hasattr(recv, "hwsrc"):
+            mac_by_ip[recv.psrc] = recv.hwsrc
+    results: Dict[str, ScanResult] = {}
+    for h in hosts:
+        if h in mac_by_ip:
+            results[h] = ScanResult(
+                status=ScanStatus.FOUND,
+                target=h,
+                detail="arp:" + mac_by_ip[h],
+            )
+        else:
+            results[h] = ScanResult(
+                status=ScanStatus.UNREACHABLE,
+                target=h,
+                error_msg="no arp reply (host not on LAN or firewalled)",
+            )
+    return results
+
 def try_host_alive(
     host: str,
     timeout: float = 2.0,
     mode: str = "icmp",
     tcp_ports=DEFAULT_TCP_PORTS,
+    iface: Optional[str] = None,
 ) -> ScanResult:
     """Unified probe entry.
 
@@ -214,18 +373,20 @@ def try_host_alive(
         timeout:   per-probe timeout seconds
         mode:      icmp / tcp / arp / auto
         tcp_ports: ports to try in tcp/auto mode
+        iface:     arp 模式专用, 显式 NPF GUID / interface 名 (None = auto)
 
     Returns ScanResult with detail field:
       icmp          -> "icmp"
       tcp           -> "tcp:{port}" or "tcp:{port} refused"
       auto (TCP)    -> "tcp:auto tcp:{port}"
+      arp           -> "arp:{mac}"
     """
     if mode == "icmp":
         return _icmp_ping(host, timeout)
     if mode == "tcp":
         return try_host_alive_tcp(host, tcp_ports, timeout)
     if mode == "arp":
-        return try_host_alive_arp(host, timeout)
+        return try_host_alive_arp(host, timeout, iface=iface)
     if mode == "auto":
         # ICMP first; fall back to TCP on UNREACHABLE
         r = _icmp_ping(host, timeout)

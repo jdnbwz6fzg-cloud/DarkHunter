@@ -31,7 +31,8 @@ def is_no_color_requested(args, env: Optional[dict] = None) -> bool:
         env = os.environ
     if any(a in _NO_COLOR_KEYS for a in args):
         return True
-    return env.get("NO_COLOR") is not None
+    # NO_COLOR 非空才禁色 (空串视为未设, 遵循 no-color.org; 2026-06-29 X3).
+    return bool(env.get("NO_COLOR"))
 
 
 def apply_no_color(args) -> list:

@@ -50,6 +50,7 @@ from brute.tools.credential_pool import (  # noqa: E402
 )
 from brute.tools.login_result import LoginResult, LoginStatus  # noqa: E402
 from tools.result_writer import mask_credential, save_result  # noqa: E402
+from setting.color import env_disables_color, cprint  # noqa: E402  # codereview M3: GBK-safe print
 
 # L3:日志配置走顶层入口 (dispatch + 直接运行都幂等)
 from darkhunter.logging_setup import configure_root_logger  # noqa: E402
@@ -219,18 +220,32 @@ def _call_try_login(
             return func(host, port, cred.username, cred.password, timeout, 0, False, True)
         if proto == "redis":
             # try_redis_login(host, port, password, timeout, delay, username, server_type, no_split)
-            return func(host, port, cred.password, timeout, 0, cred.username, "auto", True)
+            # P2-P2 (PLAUSIBLE → 修, 2026-06-29 brute codereview):
+            # mysql/ssh 凭据横移到 redis 时, cred.username 通常是 mysql root / ssh user,
+            # 但 redis_brute 直跑默认 username=None (Redis 5.x AUTH pass 单密码格式)。
+            # 强制 None 跟直跑对齐 — 避免把 ssh 的 user 当成 redis ACL user 投 6.x AUTH user pass。
+            # 注: 真有 redis ACL 凭据需 username 时, 应走 redis_brute 直跑 (--cred 不支持 ACL)。
+            return func(host, port, cred.password, timeout, 0, None, "auto", True)
         if proto == "web":
-            # P0 默认: scheme=http, path=/, success-string 无 (按 status 200 + body 启发)
-            # 用 credential 当 username/password; 失败大概率返回 UNREACHABLE/ERROR/DENIED,
-            # 不报 "命中" 但也不会误报 (跟现有 4 个 try_*_login 对齐).
+            # v2.3.0 codereview B-003:web 横移 hardcode success_status=200 + success_string=None 会导致
+            # try_web_login 把任何 200 响应判 SUCCESS → 大量 false-positive。
+            # 修复:web 横移必须 caller 显式传 --web-success-string (登录后特征路径/dashboard 等)
+            # 才合理;若没有 success_string,直接 hard-fail DENIED,而不是启发式猜"200 就是命中"。
+            if not getattr(args, 'web_success_string', None):
+                return LoginResult(
+                    status=LoginStatus.DENIED,
+                    password=cred.password,
+                    error_msg="web 横移必须 --web-success-string 才能判命中 (避免 200 误报)",
+                )
             return func(
                 host, port,
-                scheme="http", method="POST", path="/",
+                scheme="http", method="POST", path=getattr(args, 'web_path', '/'),
                 user=cred.username, password=cred.password,
                 user_field="username", pass_field="password",
                 body_format="form",
-                success_status=200, follow_redirects=True,
+                success_status=200,
+                success_string=args.web_success_string,
+                follow_redirects=True,
                 timeout=timeout, delay=0, verify_ssl=False,
             )
     except (socket.timeout, OSError) as e:
@@ -281,8 +296,8 @@ def _ensure_stderr_handler() -> None:
         os.environ.setdefault("PYTHONIOENCODING", "utf-8")
         try:
             sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"sys.stderr reconfigure utf-8 failed (codepage stays default): {type(e).__name__}: {e}")
         logging.basicConfig(
             level=logging.INFO,
             format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -379,6 +394,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-color", action="store_true",
         help="关闭 ANSI 颜色 (也可通过 NO_COLOR=1 环境变量).",
     )
+    parser.add_argument(
+        "--report", choices=["html", "json", "md"], default=None,
+        help="扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)",
+    )
+    # === P0-2 chain flag: 把 fingerprint / port-scan 结果当种子自动横移 ===
+    parser.add_argument(
+        "--from-fingerprint", dest="from_fingerprint", metavar="PATH", default=None,
+        help="读 scan-fingerprint 输出 (JSONL 或纯文本), 把命中 CMS 当种子自动横移",
+    )
+    parser.add_argument(
+        "--from-port-scan", dest="from_port_scan", metavar="PATH", default=None,
+        help="读 scan-port 输出 (JSONL 或纯文本), 把端口服务映射当种子",
+    )
+    parser.add_argument(
+        "--max-pivot-targets", dest="max_pivot_targets", type=int, default=10,
+        help="横移目标上限 (默认 10, 防误爆整个网段)",
+    )
+    # === v2.3.0 codereview B-003: web 横移必填参数 (避免 status=200 启发式假阳) ===
+    parser.add_argument(
+        "--web-success-string", dest="web_success_string", default=None,
+        help="Web 横移命中特征串 (登录后页面含此串即 SUCCESS)。必填:不传时 web 协议全部 DENIED, "
+             "避免 '200 OK' 启发式把未授权访问误判为命中。",
+    )
+    parser.add_argument(
+        "--web-path", dest="web_path", default="/",
+        help="Web 横移登录提交路径 (默认 /, 常见 /login /admin/login)",
+    )
     return parser
 
 
@@ -391,12 +433,12 @@ def main() -> int:
     args = parser.parse_args()
 
     # 颜色开关
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or env_disables_color():
         try:
             from setting.color import set_enabled
             set_enabled(False)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"setting.color.set_enabled(False) failed (color stays default): {type(e).__name__}: {e}")
 
     _ensure_stderr_handler()
     _set_log_level(args)
@@ -415,6 +457,182 @@ def main() -> int:
         except FileNotFoundError as e:
             logger.error(str(e))
             sys.exit(2)
+
+    # === P0-2 chain: --from-fingerprint / --from-port-scan 触发种子导入 ===
+    # 把 scan-fingerprint / scan-port 命中记录的 CMS / service 当 pivot_table
+    # 入口, 走 apply_default_creds 自动扩 creds 列表 (跟现有凭据合并去重).
+    # 注意: creds 是 Credential 对象 list, 不能直接 extend (u, p) tuple, 走 _seed_creds helper.
+    def _seed_creds(user_pass_pairs):
+        """(user, pass) tuple 列表 -> Credential 列表."""
+        from brute.tools.credential_pool import Credential
+        out = []
+        for u, p in (user_pass_pairs or []):
+            if u is None or p is None:
+                continue
+            try:
+                out.append(Credential(
+                    username=str(u), password=str(p),
+                    source="from-pivot",
+                ))
+            except Exception as e:
+                logger.debug(f"[chain] Credential 构建失败 (跳过): {type(e).__name__}: {e}")
+        return out
+
+    _extra_added = 0
+    if getattr(args, 'from_fingerprint', None) or getattr(args, 'from_port_scan', None):
+        try:
+            import json as _json
+            from recon.tools.pivot_table import apply_default_creds
+            from tools.audit_log import log_chain_event
+        except Exception as e:
+            logger.debug(f"[chain] pivot/audit import 失败 (跳过种子导入): {e}")
+        else:
+            # 截断: --max-pivot-targets 默认 10
+            _max_targets = max(1, int(getattr(args, 'max_pivot_targets', 10) or 10))
+            _seen_cms: set = set()  # 同 CMS 不重复扩 creds (同一 cms 多个 target 也只算 1 次)
+
+            def _scan_seed_file(path, source_flag, kind):
+                """读 JSONL / 纯文本, 提取 (cms_or_service, target) -> 扩 creds.
+
+                kind: 'fp' (fingerprint) 期望 "CMS: X version: Y" 或 "X Y";
+                      'port' (port-scan)   期望 "host:port service/version" 或 "host:port service"
+                """
+                try:
+                    _p = Path(path)
+                except Exception:
+                    return 0
+                if not _p.exists():
+                    logger.debug(f"[chain] --{source_flag.lstrip('-')} 文件不存在: {path}")
+                    return 0
+                added = 0
+                try:
+                    for _line in _p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        _line = _line.strip()
+                        if not _line or _line.startswith("#"):
+                            continue
+                        # 先试 JSON
+                        _cms = _version = _target = None
+                        if _line.startswith("{") and _line.endswith("}"):
+                            try:
+                                _rec = _json.loads(_line)
+                            except _json.JSONDecodeError:
+                                _rec = None
+                            if isinstance(_rec, dict):
+                                if kind == "fp":
+                                    _cms = (_rec.get("cms") or _rec.get("cms_name")
+                                            or _rec.get("fingerprint") or "")
+                                    _version = _rec.get("version") or ""
+                                    _target = (_rec.get("target") or _rec.get("host_port")
+                                               or _rec.get("host") or "")
+                                else:  # port
+                                    _cms = (_rec.get("service") or _rec.get("cms")
+                                            or _rec.get("service_name") or "")
+                                    _version = _rec.get("version") or ""
+                                    _target = (_rec.get("target") or _rec.get("host_port")
+                                               or _rec.get("host") or "")
+                        else:
+                            # 纯文本: 启发式
+                            if kind == "fp":
+                                # "host:port CMS: RuoYi version: 4.6.1" / "RuoYi 4.6.1"
+                                if "CMS:" in _line:
+                                    _tail = _line.split("CMS:", 1)[1].strip()
+                                    if "version:" in _tail:
+                                        _cms, _, _version = _tail.partition("version:")
+                                        _cms = _cms.strip()
+                                        _version = _version.strip()
+                                    else:
+                                        _cms = _tail.strip()
+                                else:
+                                    parts = _line.split()
+                                    if parts:
+                                        _cms = parts[0]
+                                        if len(parts) > 1:
+                                            _version = parts[1]
+                                # target 不强求 (后续 brute 仅用 creds)
+                                _target = ""
+                            else:  # port
+                                # "192.168.88.66:3306 MySQL/5.7.30" / "192.168.88.66:3306 MySQL"
+                                parts = _line.split()
+                                if len(parts) >= 2:
+                                    _target = parts[0]
+                                    rest = parts[1]
+                                    if "/" in rest:
+                                        _cms, _, _version = rest.partition("/")
+                                        _cms = _cms.strip()
+                                        _version = _version.strip()
+                                    else:
+                                        _cms = rest.strip()
+                        if not _cms:
+                            continue
+                        _cms_norm = str(_cms).strip()
+                        _version_norm = str(_version or "").strip()
+                        if not _cms_norm:
+                            continue
+                        # pivot_table.creds (对同一 cms 只扩一次, 防多 target 重复)
+                        _cms_key = (_cms_norm, _version_norm)
+                        if _cms_key in _seen_cms:
+                            continue
+                        # 限 --max-pivot-targets (按 CMS 名, 非 raw cred, 防误爆)
+                        if len(_seen_cms) + 1 > _max_targets:
+                            break
+                        try:
+                            _creds_list = apply_default_creds(_cms_norm, _version_norm or None)
+                        except Exception as e:
+                            # v2.3.0 codereview B-007: 失败时**不**加入 _seen_cms,
+                            # 让后续同 cms 命中能重试(临时错: 网络/import 异常可能下次成功)
+                            logger.debug(f"[chain] apply_default_creds 失败 ({_cms_norm}): {e}")
+                            _creds_list = []
+                        # 仅在 apply_default_creds 成功后 (or 永久空) 才加入 seen
+                        if _creds_list:
+                            _seen_cms.add(_cms_key)
+                        if not _creds_list:
+                            log_chain_event(
+                                source_flag,
+                                str(_target or args.target or ""),
+                                f"{_cms_norm} {_version_norm}".strip(),
+                                [],
+                                'denied',
+                                {'reason': 'no_default_creds', 'kind': kind},
+                            )
+                            continue
+                        _new = _seed_creds(_creds_list)
+                        # 跟现有 creds 去重 (按 user/pass)
+                        _existing = {(c.username, c.password) for c in creds}
+                        _unique = [c for c in _new if (c.username, c.password) not in _existing]
+                        creds.extend(_unique)
+                        added += len(_unique)
+                        log_chain_event(
+                            source_flag,
+                            str(_target or args.target or ""),
+                            f"{_cms_norm} {_version_norm}".strip(),
+                            _creds_list,
+                            'pivot_started',
+                            {'kind': kind, 'added_creds': len(_unique)},
+                        )
+                except Exception as e:
+                    logger.debug(f"[chain] --{source_flag.lstrip('-')} 解析失败: {e}")
+                return added
+
+            if getattr(args, 'from_fingerprint', None):
+                _extra_added += _scan_seed_file(
+                    args.from_fingerprint, '--from-fingerprint', 'fp',
+                )
+            if getattr(args, 'from_port_scan', None):
+                _extra_added += _scan_seed_file(
+                    args.from_port_scan, '--from-port-scan', 'port',
+                )
+            if _extra_added:
+                try:
+                    cprint(
+                        f"[chain] --from-fingerprint / --from-port-scan 合并后新增 {_extra_added} 条凭据 (CMS 命中 {len(_seen_cms)}/{_max_targets})",
+                        color='green',
+                    )
+                except Exception:
+                    logger.info(
+                        f"[chain] --from-fingerprint / --from-port-scan 合并后新增 "
+                        f"{_extra_added} 条凭据 (CMS 命中 {len(_seen_cms)}/{_max_targets})"
+                    )
+
     if not creds:
         logger.error("未提供凭据 (--cred 至少 1 条 或 --from-hit 1 个文件)")
         sys.exit(2)
@@ -538,21 +756,16 @@ def main() -> int:
                 if result.status is LoginStatus.SUCCESS:
                     masked = mask_credential(c.password)
                     label_meta = _PROTOCOL_META.get(proto, {}).get("label", proto)
+                    # v3.0 codereview B-004: 跟 mysql/ssh SUCCESS msg 模板对齐
+                    # (用户名: {user} | 密码: {masked}), 避免 brute_runner._PASSWORD_MSG_PATTERNS 兜底正则漏匹配
                     msg = (
-                        f"[+] {h}:{p}  hit ({label_meta} cred: "
-                        f"{c.username}/{masked} from {c.source})"
+                        f"[+] {h}:{p}  hit ({label_meta} 用户名: {c.username} | "
+                        f"密码: {masked} from {c.source})"
                     )
                     logger.info(msg)
                     # stdout 也打印 (跟 run_brute 一致)
                     if not args.quiet:
-                        try:
-                            print(msg)
-                        except UnicodeEncodeError:
-                            sys.stdout.write(
-                                msg.encode("utf-8", errors="replace").decode(
-                                    "utf-8", errors="replace"
-                                ) + "\n"
-                            )
+                        cprint(msg)
                     found.append((c, h, p, proto))
                     if not args.all:
                         stop_flag = True
@@ -626,6 +839,38 @@ def main() -> int:
         except Exception as e:
             logger.error(f"落盘失败: {type(e).__name__}: {e}")
             return 1
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            import time as _time  # Path 走文件顶部 from pathlib import Path (P1-3 v2.2.0 修 UnboundLocalError)
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = getattr(args, 'target', None) or str(args)
+            _metadata = {
+                'tool': 'brute-reuse',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            # v2.3.0 codereview B-004: --report 必须 --output 非空;否则给明确指引并跳过
+            if not args.output:
+                logger.warning(
+                    "[--report] 需要先传 --output 才能生成报告 (例: --output result.txt --report html). "
+                    "已跳过报告生成。"
+                )
+                return 0
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {type(e).__name__}: {e}")
 
     return 0
 

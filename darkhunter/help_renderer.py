@@ -35,7 +35,7 @@ from darkhunter.subtool_registry import SUB_TOOLS
 
 
 # 当前 darkhunter 版本号 (与 pyproject.toml 一致, 也用于 banner 副标题)
-__version__ = "1.0.0"
+__version__ = "3.0.1"
 
 
 def _print_banner() -> None:
@@ -128,7 +128,10 @@ def _print_colored_help(parser, sub_name: str, cat) -> None:
         # --no-color / NO_COLOR env 命中时, 强制关掉 color.enabled (覆盖
         # TTY auto-detect 留下的 True), 防止上游某段代码 enable 后这里
         # 不强制 disable 导致 cprint 仍然染色.
-        _restore_color = color.enabled
+        # C-003 fix (v3.0): 原版只 `_restore_color = color.enabled` 后判
+        # ``is False`` 才恢复, 丢失了原本 True 的情况 — 现在用 sentinel
+        # 'no_color_disabled' 表示"原本 True, 临时 disable, 退出时需恢复".
+        _restore_color = "no_color_disabled" if color.enabled else False
         if color.enabled:
             color.set_enabled(False)
 
@@ -159,5 +162,8 @@ def _print_colored_help(parser, sub_name: str, cat) -> None:
         "  " + t("tip_dispatch", cat if cat else "recon", sub_name),
         Colors.BRIGHT_BLACK,
     )
-    if _restore_color is False:
+    if _restore_color == "no_color_disabled":
+        # C-003 fix: --no-color 命中且原本 enabled=True, 退出时恢复.
+        color.set_enabled(True)
+    elif _restore_color is False:
         color.set_enabled(False)

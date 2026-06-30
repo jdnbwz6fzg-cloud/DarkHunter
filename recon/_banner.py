@@ -31,7 +31,7 @@ _BANNER_LINES = (
     "                                                                   |___/   ",
 )
 
-_BANNER_VERSION = "1.0.0"
+_BANNER_VERSION = "3.0.1"
 _BANNER_SUBTITLE = "漏扫探测+弱口令爆破一体化安全工具"  # 与 darkhunter.py i18n[zh] 一致
 
 # Process-wide once-only guard.

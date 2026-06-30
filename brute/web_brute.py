@@ -52,6 +52,7 @@ from tools.proxy_89ip import ProxyPool, fetch_proxies
 from tools.redis_brute_io import load_passwords
 from tools.net_utils import precheck_port  # L1:统一下沉
 from tools.result_writer import mask_credential, save_result
+from setting.color import env_disables_color, cprint  # codereview M1+M3: 走 baseline 统一接口 + GBK-safe print
 from tools.web_utils import (
     DEFAULT_UA_POOL,
     LoginStatus,
@@ -123,8 +124,8 @@ def _ensure_stderr_handler() -> None:
         try:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"stream reconfigure utf-8 failed (codepage stays default): {type(e).__name__}: {e}")
     root = logging.getLogger()
     if not any(isinstance(h, logging.StreamHandler) and getattr(h, 'stream', None) is sys.stderr
                for h in root.handlers):
@@ -338,7 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--success-status", type=int, default=200,
                    help="命中判定状态码(默认 200,与 success-string 同时使用时是 AND)")
     p.add_argument("--success-redirect", action="store_true",
-                   help="30x 跳转到非登录页视为成功(M1:需配合 --no-follow-redirect 使用;默认 deny by default)")
+                   help="30x 跳转到非登录页视为成功(默认 deny by default; "
+                        "隐式启用 --no-follow-redirect, 否则 urllib3 自动跟 30x 拿不到状态码)")
     p.add_argument("-U", "--users", default="user.txt", help="用户名字典文件 (默认 user.txt)")
     p.add_argument("-PASS", "--passwords", default="passwd.txt", help="密码字典文件 (默认 passwd.txt)")
     p.add_argument("--ua-file", default=None,
@@ -397,6 +399,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--probe-rate-limit", action="store_true",
                    help="启用 rate limit 探测 (Round 6, 默认关闭; 启用后 OPTIONS 探测 5 次, "
                         "命中 HTTP 429 自动设 --delay=1.0s 防 ban)")
+    p.add_argument("--report", choices=["html", "json", "md"], default=None,
+                   help="扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)")
     return p
 
 
@@ -496,6 +500,16 @@ def _validate_args(args) -> tuple[str, int]:
         if str(parent) and not parent.is_dir():
             logger.error(f"--output 父目录不存在: {parent}")
             sys.exit(2)
+
+    # === H4 修复:--success-redirect 隐式启用 --no-follow-redirect ===
+    # 之前需要用户同时传 --success-redirect --no-follow-redirect 才能拿到 30x 状态码,
+    # 默认 follow_redirects=True 时 urllib3 自动跟 30x → 200,跳到 success_status 分支,
+    # Spring Security / Django / Flask 表单 POST 凭据 → 302→/dashboard 这类目标全漏报。
+    # 现在 --success-redirect 单开即可, validate_args 隐式把 follow_redirects 关掉。
+    if getattr(args, 'success_redirect', None) and not getattr(args, 'no_follow_redirect', None):
+        logger.info("--success-redirect 已隐式启用 --no-follow-redirect "
+                    "(需要 30x 状态码判定命中,否则 urllib3 会自动跟到 200)")
+        args.no_follow_redirect = True  # 隐式开 → main() 里 follow_redirects = not args.no_follow_redirect → False
 
     scheme = _resolve_scheme(args)
     port = _resolve_port(args)
@@ -668,7 +682,7 @@ def main():
 
     # Round 5: 日志级别 + 颜色控制 (早于 startup 校验, 让校验错误也走静音模式)
     _set_log_level(args)
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or env_disables_color():
         from setting.color import set_enabled
         set_enabled(False)
 
@@ -839,17 +853,49 @@ def main():
             logger.error(f"落盘失败: {e}")
             sys.exit(1)
 
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            import time as _time  # Path 走文件顶部 from pathlib import Path (P1-3 v2.2.0 修 UnboundLocalError)
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = getattr(args, 'url', None) or f"{scheme}://{args.host}:{port}" or str(args)
+            _metadata = {
+                'tool': 'web-brute',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            # v2.3.0 codereview B-004: --report 必须 --output 非空;否则给明确指引并跳过
+            if not args.output:
+                logger.warning(
+                    "[--report] 需要先传 --output 才能生成报告 (例: --output result.txt --report html). "
+                    "已跳过报告生成。"
+                )
+                return 0
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
+
     # Round 5: --dry-run-exploit 命中后仅打印 hit + URL (web 无文件利用)
     if creds and getattr(args, "dry_run_exploit", False):
         u, p = creds[0]
         logger.info(f"[DRY-RUN] {scheme}://{args.host}:{port}{args.path} 命中弱口令 (已遮蔽), 跳过交互")
-        print(f"\n[*] 预览: 浏览器打开登录页手动验证")
-        print(f"    URL:      {scheme}://{args.host}:{port}{args.path}")
-        print(f"    用户名:   {u}")
-        print(f"    密码:     {mask_credential(p)}")
-        print(f"    1) 浏览器登录后, 检查 cookie/session 复用, 可能 RCE 取决于应用")
-        print(f"    2) 部分 CMS 后台可上传 webshell (PHP 等), 需手工操作")
-        print(f"    3) 数据导出 (用户/订单/支付信息), 取决于应用功能")
+        cprint(f"\n[*] 预览: 浏览器打开登录页手动验证")
+        cprint(f"    URL:      {scheme}://{args.host}:{port}{args.path}")
+        cprint(f"    用户名:   {u}")
+        cprint(f"    密码:     {mask_credential(p)}")
+        cprint(f"    1) 浏览器登录后, 检查 cookie/session 复用, 可能 RCE 取决于应用")
+        cprint(f"    2) 部分 CMS 后台可上传 webshell (PHP 等), 需手工操作")
+        cprint(f"    3) 数据导出 (用户/订单/支付信息), 取决于应用功能")
         return
 
 

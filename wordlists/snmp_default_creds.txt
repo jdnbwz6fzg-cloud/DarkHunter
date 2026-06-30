@@ -1,0 +1,44 @@
+# SNMP community string 弱口令字典
+# Phase 1 Group C (2026-06-29)
+# 单列 community string,SNMP 协议只有 community 没有 user/pass 概念
+# 顺序:高频厂商默认 → 内网常见 → Top 弱口令
+public
+private
+manager
+admin
+monitor
+mrtg
+snmp
+cisco
+network
+switch
+router
+test
+guest
+default
+secret
+public123
+private123
+snmpd
+cacti
+nagios
+zabbix
+librenms
+observium
+prtg
+solarwinds
+sysadmin
+netadmin
+tivoli
+hp_admin
+read
+readwrite
+read-only
+read-write
+all
+none
+trap
+public_ro
+private_rw
+testing
+backup

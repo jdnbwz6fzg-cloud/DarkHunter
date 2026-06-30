@@ -47,7 +47,7 @@ I18N = {
         "tip_dispatch": "提示: 实际调用时 darkhunter 透传参数给子工具 (例: darkhunter {} {} -H 8.8.8.8)",
         "recon_desc": "信息收集 (主机/端口/目录/子域/IP反查)",
         "brute_desc": "弱口令爆破 (MySQL/Redis/SSH/Web)",
-        "scan_host_desc": "内网主机存活扫描 (ICMP/TCP/auto 探活)",
+        "scan_host_desc": "内网主机存活扫描 (ICMP/TCP/ARP 探活, ARP 需 Npcap/root)",
         "scan_port_desc": "TCP 端口扫描 (真实 connect 三次握手)",
         "scan_dir_desc": "HTTP 目录/路径扫描 (urllib 标准库)",
         "scan_subdomain_desc": "子域+DNS 解析扫描 (标准库 gethostbyname)",
@@ -58,6 +58,30 @@ I18N = {
         "ssh_brute_desc": "SSH 弱口令爆破 (paramiko)",
         "web_brute_desc": "Web 表单登录爆破 (urllib3 + UA + 89ip 代理)",
         "brute_reuse_desc": "凭据横移复用 (一个命中凭据, 自动投到目标网段所有支持端口)",
+        # === Phase 1 (2026-06-29) 内网爆破 9 个新子工具 ===
+        "mssql_brute_desc":     "MSSQL 弱口令爆破 (自写 TDS 7.x 协议, opt-in WAF 分片)",
+        "postgres_brute_desc":  "PostgreSQL 弱口令爆破 (自写 PG 3.0 协议, MD5 auth, opt-in WAF 分片)",
+        "mongodb_brute_desc":   "MongoDB 弱口令爆破 (自写 OP_MSG + SCRAM-SHA-1, opt-in WAF 分片)",
+        "smb_brute_desc":       "SMB 弱口令爆破 (pysmb 库, NTLMv2, opt-in WAF 分片)",
+        "rdp_brute_desc":       "RDP 弱口令爆破 (rdpy 库 + NLA + NTLM, 仅限授权测试)",
+        "vnc_brute_desc":       "VNC 弱口令爆破 (自写 RFB 3.8 协议 + DES challenge)",
+        "snmp_brute_desc":      "SNMP community 爆破 (自写 SNMPv2c GET, UDP 161)",
+        "ftp_brute_desc":       "FTP 弱口令爆破 (stdlib ftplib, 支持 --anonymous 匿名)",
+        "telnet_brute_desc":    "Telnet 弱口令爆破 (自写 socket 流, 提示符匹配)",
+        # === v1.2.0 (2026-06-29) web 应用漏洞扫描 ===
+        "web_vuln_scan_desc":   "Web 应用漏洞扫描 (SQL/XSS/SSRF/命令注入/SSTI/反序列化/Shiro/JWT/上传/认证绕过/加密表单/敏感信息泄漏)",
+        # === v1.3.0 (2026-06-29) WAF 绕过 payload 变形器 ===
+        "web_waf_bypass_desc":  "HTTP WAF 绕过 (6 维度变形: UA/Trust-IP 头/Method/Content-Type/Path/URL 编码, generate + test 双模式)",
+        # === v1.4.0 (2026-06-29) scapy 融合升级 — 2 个新探测子工具 ===
+        "scan_udp_desc":        "UDP 端口扫描 + 服务识别 + SNMP community 探测 (scapy, 需 Npcap/root)",
+        "scan_stealth_desc":    "SYN 半开隐身扫描 (scapy, bypass 连接日志, 需 Npcap/root, 仅限授权测试)",
+        # === v1.5.0 (2026-06-29) 应急响应实时抓包 + 恶意流量检测 ===
+        "sniff_alert_desc":     "应急响应实时抓包 + 恶意流量检测 (scapy, 4 类规则启发式: 端口/内容/行为/编码, BPF 预过滤, 60s 桶分批落盘, 需 Npcap/root)",
+        # === v2.1.0 (2026-06-30) 未授权配置探测 + 报告生成器 ===
+        "scan_unauth_desc":     "未授权配置探测 (11 服务: Redis/MongoDB/ES/Memcached/CouchDB/Docker/K8s/Jenkins/YARN/RabbitMQ/ZooKeeper, 内网高频入口, 落最小证据)",
+        "report_desc":          "报告生成器 (HTML/JSON/MD 汇总 25 个 CLI 落盘, 5 段: 摘要/资产/漏洞/凭据/工单, 走 mask_credential 凭据遮蔽)",
+        # === v2.2.0 (2026-06-30) Nuclei 集成 (P1-2) ===
+        "nuclei_brute_desc":    "Nuclei 模板扫描 (封装 ProjectDiscovery nuclei v3.x, --severity 5 档过滤 (critical/high/medium/low/info) + --tags/-t 模板, 默认走内置 templates; **Windows 注意**: 全 POC 仓库 ~12w yaml 会触发 Go runtime panic, 用 -t <子目录> 指定, e.g. -t D:\\Tools\\Attack\\Nuclei-Poc-12w+\\default)",  # Nuclei-#23 fix: 4 → 5 档 filter
     },
     "en": {
         "banner_subtitle": "recon + brute-force security toolkit",
@@ -85,7 +109,7 @@ I18N = {
         "tip_dispatch": "Tip: dispatch forwards args to the sub-tool (e.g. darkhunter {} {} -H 8.8.8.8)",
         "recon_desc": "Information gathering (host/port/dir/subdomain/ip-reverse)",
         "brute_desc": "Weak-password brute force (MySQL/Redis/SSH/Web)",
-        "scan_host_desc": "LAN host aliveness (ICMP/TCP/auto probe)",
+        "scan_host_desc": "LAN host aliveness (ICMP/TCP/ARP probe, ARP needs Npcap/root)",
         "scan_port_desc": "TCP port scan (real connect, 3-way handshake)",
         "scan_dir_desc": "HTTP directory/path scan (urllib stdlib)",
         "scan_subdomain_desc": "Subdomain + DNS resolve scan (stdlib)",
@@ -96,6 +120,30 @@ I18N = {
         "ssh_brute_desc": "SSH weak-password brute (paramiko)",
         "web_brute_desc": "Web form login brute (urllib3 + UA + 89ip)",
         "brute_reuse_desc": "Credential lateral reuse (a hit cred, auto-fire to all supported ports in target range)",
+        # === Phase 1 (2026-06-29) 9 new internal-network brute sub-tools ===
+        "mssql_brute_desc":     "MSSQL weak-password brute (custom TDS 7.x, opt-in WAF split)",
+        "postgres_brute_desc":  "PostgreSQL weak-password brute (custom PG 3.0, MD5 auth, opt-in WAF split)",
+        "mongodb_brute_desc":   "MongoDB weak-password brute (custom OP_MSG + SCRAM-SHA-1, opt-in WAF split)",
+        "smb_brute_desc":       "SMB weak-password brute (pysmb lib, NTLMv2, opt-in WAF split)",
+        "rdp_brute_desc":       "RDP weak-password brute (rdpy lib + NLA + NTLM, authorized testing only)",
+        "vnc_brute_desc":       "VNC weak-password brute (custom RFB 3.8 + DES challenge)",
+        "snmp_brute_desc":      "SNMP community brute (custom SNMPv2c GET, UDP 161)",
+        "ftp_brute_desc":       "FTP weak-password brute (stdlib ftplib, --anonymous supported)",
+        "telnet_brute_desc":    "Telnet weak-password brute (custom socket stream, prompt match)",
+        # === v1.2.0 (2026-06-29) web 应用漏洞扫描 ===
+        "web_vuln_scan_desc":   "Web app vulnerability scan (SQL/XSS/SSRF/CMDi/SSTI/deserialization/Shiro/JWT/upload/auth-bypass/crypto-form/sensitive-leak)",
+        # === v1.3.0 (2026-06-29) WAF bypass payload mutator ===
+        "web_waf_bypass_desc":  "HTTP WAF bypass (6-dim mutation: UA/Trust-IP headers/Method/Content-Type/Path/URL encoding, generate + test dual-mode)",
+        # === v1.4.0 (2026-06-29) scapy fusion upgrade — 2 new recon sub-tools ===
+        "scan_udp_desc":        "UDP port scan + service fingerprint + SNMP community probe (scapy, Npcap/root required)",
+        "scan_stealth_desc":    "SYN half-open stealth scan (scapy, bypass connection logs, Npcap/root required, authorized testing only)",
+        # === v1.5.0 (2026-06-29) IR real-time sniff + malicious flow detection ===
+        "sniff_alert_desc":     "IR real-time sniff + malicious flow detection (scapy, 4 rule classes: port/content/behavior/encode, BPF pre-filter, 60s buckets, Npcap/root required)",
+        # === v2.1.0 (2026-06-30) unauthorized config probe + report generator ===
+        "scan_unauth_desc":     "Unauthorized config probe (11 services: Redis/MongoDB/ES/Memcached/CouchDB/Docker/K8s/Jenkins/YARN/RabbitMQ/ZooKeeper, internal-net high-freq entry, dump minimal evidence)",
+        "report_desc":          "Report generator (HTML/JSON/MD aggregate 25 CLI outputs, 5 sections: summary/assets/vulns/creds/tickets, mask_credential based)",
+        # === v2.2.0 (2026-06-30) Nuclei integration (P1-2) ===
+        "nuclei_brute_desc":    "Nuclei template scan (wraps ProjectDiscovery nuclei v3.x, --severity 5-tier filter (critical/high/medium/low/info) + --tags/-t templates, defaults to bundled templates; **Windows note**: full POC repo ~12w yaml triggers Go runtime panic, use -t <subdir>, e.g. -t D:\\Tools\\Attack\\Nuclei-Poc-12w+\\default)",  # Nuclei-#23 fix: 4-tier → 5-tier filter
     },
 }
 

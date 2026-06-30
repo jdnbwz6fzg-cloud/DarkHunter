@@ -34,9 +34,11 @@ For authorized testing only — unauthorized scanning is illegal.
 """
 from __future__ import annotations
 import argparse
+import ipaddress
 import logging
 import os
 import sys
+import urllib.parse
 
 from recon.common import run_scan
 from setting import color
@@ -198,10 +200,41 @@ def _load_paths(args) -> list[str]:
 
 
 def _validate_path(path: str) -> bool:
-    """防止 SSRF / open-redirect 滥用"""
+    """防 SSRF / open-redirect 滥用: 拒绝非常规 / 绝对 URL 形态的字典条目.
+
+    Reject rules:
+      - 不以 "/" 开头 (相对路径会让 urljoin 相对 base_url 解析, 行为不可预期).
+      - 含 "://" (显式 scheme → 完整 URL, 拼接后会变成新 origin).
+      - 以 "//" 开头 (protocol-relative URL, urljoin 会用 base scheme 拼接,
+        改写到外部 host → SSRF).
+      - 含 ".." 路径段 (split on "/" 后任一段为 ".."), 防止目录穿越 /
+        绕过 base_url 拼接.
+      - **R-018 二次确认 (2026-06-30 v3.0 codereview)**: URL-encoded ".." / 空白
+        (e.g. ``%2e%2e`` / ``%20`` / ``%09``) 不会被 ``urllib.parse.urljoin``
+        自动解码, 但服务端通常会解码后当真实路径解析 → 目录穿越绕过. 这里先
+        ``urllib.parse.unquote`` 再走同一套检查, 防 wordlist 含编码片段绕过.
+        unquote 失败 (含非法 %xx) 视作非法路径拒.
+
+    :param path: 候选路径 (来自 wordlist / profile 字典)
+    :return: True 当 path 是合法的 server-relative 路径
+    """
     if not path.startswith("/"):
         return False
+    if path.startswith("//"):
+        # protocol-relative URL: urljoin 会用 base scheme 改写到外部 host
+        return False
     if "://" in path:
+        return False
+    # R-018: 先 unquote 再查 .. 段, 防 %2e%2e 等编码绕过. unquote 不抛,
+    # 含非法 %xx 时保留原样.
+    try:
+        decoded = urllib.parse.unquote(path)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if ".." in decoded.split("/"):
+        return False
+    # 原始字符串也得查一遍 (覆盖 unquote 没动的部分, 如双写 %2e%2e)
+    if ".." in path.split("/"):
         return False
     return True
 
@@ -279,6 +312,11 @@ def _validate_output_path(path: str) -> None:
             f"--output 父目录不存在: {parent} (传入: {path!r})"
         )
         sys.exit(2)
+    # NOTE: os.access(W_OK) 在 Windows 上只看只读属性 (DOS flag), 不解析
+    # ACL — 受限 ACL 目录 (e.g. SYSTEM-only 写入) 会假阳过, 实际 save_result
+    # 会以 PermissionError 失败 (内部 swallow). 接受这个 false-positive,
+    # 不在这里加重试 / 试写; 落盘失败的退路是 save_result 内 OSError 会被
+    # main() 的 try/except 接住并 exit(1), 不静默吞.
     if parent and not os.access(parent, os.W_OK):
         logger.error(
             f"--output 父目录不可写: {parent} (传入: {path!r})"
@@ -290,7 +328,11 @@ def _validate_host(host: str) -> None:
     """Startup check for --host; prevents base_url 拼接出错.
 
     Rejects: empty / non-str / 含空白 / 含 :// (避免用户传 "http://x" 让
-    base_url 变成 "http://http://x:80").
+    base_url 变成 "http://http://x:80") / 含 @ (URL credentials, "user:pass@host"
+    会让 urllib 把前半段当 userinfo 发出去, 凭据泄露; port 走 --port 显式给).
+    IPv6 literal: 接受裸地址 (e.g. "::1") 跟 bracketed (e.g. "[::1]"), 内部
+    都规范化; 若是 IPv6 literal, 禁止 host 中已带 ":port" (裸 IPv6 也含 :,
+    跟 port 冲突).
 
     :param host: --host argument
     :raises SystemExit: exit(2) with clean message if invalid
@@ -304,6 +346,32 @@ def _validate_host(host: str) -> None:
     if "://" in host:
         logger.error(
             f"--host 不应含 :// (scheme 走 --scheme / --port 自动推断): {host!r}"
+        )
+        sys.exit(2)
+    if "@" in host:
+        # URL credentials (user:pass@host) — urllib 会把 @ 前半段当 userinfo
+        # 发出, 凭据泄露. 端口走 --port 显式指定, 不需要 host 里带 :port.
+        logger.error(
+            f"--host 不应含 @ (凭据走 --user/--pass 之类 flag, "
+            f"不要塞进 --host): {host!r}"
+        )
+        sys.exit(2)
+    # IPv6 检测: 去掉 [ ] 包裹后用 ipaddress 解析. 是 IPv6 literal 时,
+    # host 字符串里出现 ":" 是合法的, 但再多一个 ":" 之后跟端口就歧义;
+    # 加上 IPv6 literal 已在 [] 内/外已经隐含:port 行为, 所以禁止 IPv6
+    # host 含 ":port" 形式.
+    bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    is_ipv6 = False
+    try:
+        ipaddress.ip_address(bare)
+        is_ipv6 = ":" in bare
+    except ValueError:
+        is_ipv6 = False
+    if is_ipv6 and bare.count(":") > 1 and host.count(":") > bare.count(":"):
+        # bracketed form 不会让 host.count(":") > bare.count(":")
+        logger.error(
+            f"--host 是 IPv6 literal 时不应再带 :port "
+            f"(端口走 --port): {host!r}"
         )
         sys.exit(2)
 
@@ -361,7 +429,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="每次尝试间隔秒数 (per-worker jitter, "
                         "默认 0, 推荐 0.1 防封)")
     p.add_argument("--max-errors", type=int, default=MAX_ERRORS_DEFAULT,
-                   help=f"连续协议错误上限 (默认 {MAX_ERRORS_DEFAULT})")
+                   help=f"协议错误累计上限 (默认 {MAX_ERRORS_DEFAULT}, "
+                        f"跟 run_scan 共用同一计数器)")
     p.add_argument("--ua", default=DEFAULT_UA, help="自定义 User-Agent")
     p.add_argument("--no-401-as-found", action="store_true",
                    help="401/403 不当 FOUND (降噪, "
@@ -371,6 +440,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-color", action="store_true",
                    help="关闭 ANSI 颜色输出 (也可通过 NO_COLOR=1 环境变量). "
                         "强制绿色 [+] 命中行变成纯文本, 适合管道 / 日志归档")
+    p.add_argument("--report", choices=['html', 'json', 'md'], default=None,
+                   help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
     p.add_argument("--quiet", action="store_true",
                    help="完全关闭 progress 日志, 只输出命中行 (stderr 也静默). "
                         "适合 stdout 重定向到文件时使用")
@@ -398,7 +469,7 @@ def main():
     _ensure_stderr_handler()
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or color.env_disables_color():
         color.set_enabled(False)
 
     # 数值参数 startup validate (修 Bug A/B/C/D, 见 _validate_runtime_args
@@ -435,14 +506,26 @@ def main():
 
     scheme = _resolve_scheme(args.scheme, args.port or 0)
     port = _resolve_port(args.port or 0, scheme)
-    base_url = f"{scheme}://{args.host}:{port}"
+    # IPv6 literal 必须在 URL 中用 [] 包裹 (RFC 3986): "http://[::1]:80" 而
+    # 不是 "http://::1:80" (后者多出来的 ":" 会让端口解析错乱). 这里用
+    # ipaddress 识别裸 IPv6 输入并自动加 []; 已带 [] 的跳过.
+    host_for_url = args.host
+    if not (host_for_url.startswith("[") and host_for_url.endswith("]")):
+        try:
+            ipaddress.ip_address(host_for_url)
+            is_ipv6_literal = ":" in host_for_url
+        except ValueError:
+            is_ipv6_literal = False
+        if is_ipv6_literal:
+            host_for_url = f"[{host_for_url}]"
+    base_url = f"{scheme}://{host_for_url}:{port}"
     paths = _load_paths(args)
     # 过滤非法路径(防 SSRF)
     valid_paths = [p for p in paths if _validate_path(p)]
     if len(valid_paths) < len(paths):
         logger.warning(
             f"已过滤 {len(paths) - len(valid_paths)} 条非法路径 "
-            f"(非 / 开头或含 ://)"
+            f"(非 / 开头 / 含 :// / 以 // 开头 / 含 .. 路径段)"
         )
 
     treat_auth_as_found = not args.no_401_as_found
@@ -497,6 +580,37 @@ def main():
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
         logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            from pathlib import Path
+            import time as _time
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = (
+                getattr(args, 'host', None) or
+                getattr(args, 'H', None) or
+                getattr(args, 'hosts', None) or
+                str(args)
+            )
+            _metadata = {
+                'tool': 'scan-dir',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
 
 
 if __name__ == "__main__":

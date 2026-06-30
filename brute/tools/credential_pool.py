@@ -43,6 +43,26 @@ class Credential:
 _USER_RE = re.compile(r"(?:user(?:name)?|用户名|账号|account)\s*[:=]\s*(\S+)", re.IGNORECASE)
 _PASS_RE = re.compile(r"(?:pass(?:word)?|密码|口令|pwd)\s*[:=]\s*(\S+)", re.IGNORECASE)
 
+# L1 (PLAUSIBLE → 修): 检测 password 是否已被 mask_credential 遮蔽 (前 0-3 任意字符 +
+# 至少 1 个 '*' + 后 0-3 任意字符, 全部 '*' 不算 — 必须有非 '*' 字符)。
+# 命中 → 抛 MaskedCredentialError, brute-reuse 横移跳过 (避免拿 "66***8" 当真密码去投)。
+_MASKED_PASSWORD_RE = re.compile(r"^[^*]{0,3}\*+[^*]{0,3}$")
+
+
+class MaskedCredentialError(ValueError):
+    """凭据文件中 password 字段已被 mask_credential 遮蔽 (前 2 + *** + 末 1 格式).
+
+    P2-L1 修复 (2026-06-29 brute codereview):
+    brute-reuse 横移 (--from-hit) 时, 如果落盘文件中的密码已被遮蔽 (例如 "66***8"),
+    把它当真实密码去投其它协议必然失败 — 既无意义消耗, 又干扰结果计数。
+
+    当前默认行为 (load_creds_from_file): 行内检测 → logger.warning + continue,
+    不抛 (跟"错误格式跳过 + logger.debug" 风格对齐, 避免一行 mask 污染后续凭据)。
+
+    该 exception 类作为公开 API 保留, 供未来 --strict-mask 严格模式或 caller 自定义
+    校验逻辑复用 (例如 web 平台希望直接 raise 中断)。
+    """
+
 
 def parse_cred_args(cred_args: Optional[List[str]]) -> List[Credential]:
     """解析 --cred 参数列表, 格式 "user:pass" 或 "user:pass:source".
@@ -113,10 +133,17 @@ def load_creds_from_file(filepath: str) -> List[Credential]:
                 continue
             username = user_match.group(1).strip()
             password = pass_match.group(1).strip()
-            # result_writer 保存的简化格式密码已是 mask_credential (含 ***),
-            # 横移时不重复遮蔽 (mask_credential 输入是 mask 也只是 mask); 但保留原样,
-            # 横移时仍按原密码字段调用 try_*_login — 若用户明确给了 mask, 会失败,
-            # 这属于"用户传错"范畴, 我们不打 unmask 试图恢复.
+            # P2-L1 (PLAUSIBLE → 修, 2026-06-29 brute codereview):
+            # 若 password 已被 mask_credential 处理 (前 2 + *** + 末 1, 例 "66***8"),
+            # 横移必然失败 (拿遮蔽串投协议 → DENIED, 干扰结果 + 浪费连接)。
+            # 行内跳过 + logger.warning, 不抛 — 跟现有"错误格式跳过 + logger.debug"风格对齐,
+            # 保证一行 mask 不会污染后续凭据加载。
+            if _is_masked_password(password):
+                logger.warning(
+                    f"已 mask 凭据 {username!r} 跳过 brute-reuse 横移 "
+                    f"(line {lineno}, password={password!r})"
+                )
+                continue
             if not username:
                 continue
             creds.append(Credential(
@@ -126,6 +153,30 @@ def load_creds_from_file(filepath: str) -> List[Credential]:
                 src_line=lineno,
             ))
     return _dedup_creds(creds)
+
+
+def _is_masked_password(s: str) -> bool:
+    """判断字符串是否已是 mask_credential 格式 (前 2 + *** + 末 1).
+
+    本项目 §2.4 / tools/result_writer.mask_credential 规则:
+    - len <= 3 → 全 "***"
+    - 否则 → f"{value[:2]}***{value[-1:]}"
+
+    横移 (brute-reuse) 不接受已 mask 的凭据 (命中必失败)。判定:
+    - 全 *** 不算 (没保留首末特征, 短密码遮蔽特例) — 仍当作有效空/短密码尝试.
+    - 含 1+ 个 '*' 且前后各 0-3 非 '*' 字符 → 判定为 mask.
+
+    :param s: password 字符串.
+    :return: True = 已被 mask_credential 处理.
+    """
+    if not isinstance(s, str) or not s:
+        return False
+    if "*" not in s:
+        return False
+    # 全 '*' 不算 (mask_credential len<=3 分支)
+    if set(s) == {"*"}:
+        return False
+    return bool(_MASKED_PASSWORD_RE.match(s))
 
 
 def _dedup_creds(creds: List[Credential]) -> List[Credential]:

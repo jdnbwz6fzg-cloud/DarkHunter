@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import random
 import re
+import ssl
 import urllib.error
 import urllib.request
 from typing import Optional, Tuple
@@ -37,6 +38,17 @@ logger = logging.getLogger(__name__)
 # 默认 UA (跟 dir_scanner.DEFAULT_UA 一致). fingerprint 不强制 UA 池, 因
 # 项目探测类不需要藏 UA (仅 recon 内网 / 授权测试场景).
 DEFAULT_UA = "Mozilla/5.0 (compatible; python_tool-fingerprint/1.0)"
+
+# HTTPS 走不校验证书的 SSL context — 故意这么做的, 因为本模块是
+# 指纹/探测类工具 (recon/probe-only), 不是鉴权类 (不是 web_brute 登录).
+# 自签证书 / 过期证书在内网靶场 (Vulinbox / 192.168.x.x 测试机) 极常见,
+# 默认走系统 CA 校验会让 HTTPS 目标 → SSLCertVerificationError
+# → urllib 抛 URLError → _http_probe 返 (0, "") → 整 host 被报 UNREACHABLE,
+# 跟真实情况 (目标可达, 只是证书不干净) 完全不符. 故这里禁掉证书校验.
+# 注意: 仅作用于本模块的 HTTP 探测, 不影响 web_brute 等需要真鉴权的子工具.
+_UNVERIFIED_SSL_CTX = ssl.create_default_context()
+_UNVERIFIED_SSL_CTX.check_hostname = False
+_UNVERIFIED_SSL_CTX.verify_mode = ssl.CERT_NONE
 
 # 探测路径子集 (内置, 不引 wordlists/dirs_400.dict):
 #   - 通用: 首页 + 一些 metadata 文件
@@ -94,8 +106,11 @@ def _http_probe(
     """
     url = base_url.rstrip("/") + path
     req = urllib.request.Request(url, headers={"User-Agent": ua})
+    # HTTPS 走无证书校验的 context (见模块级 _UNVERIFIED_SSL_CTX 说明).
+    # http:// 仍走默认 (无 context), 不变.
+    use_ctx = _UNVERIFIED_SSL_CTX if url.lower().startswith("https://") else None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=use_ctx) as resp:
             status = resp.status
             body = resp.read(max_body_bytes)
             # errors="ignore" 丢无效字节, 避免后续 print 触发 GBK 编码错.
@@ -119,15 +134,25 @@ def _http_probe(
 def _collect_probe_data(host: str, port: int, scheme: str, timeout: float, ua: str) -> dict:
     """Probe all PROBE_PATHS, return dict {path: (status, body)}.
 
+    Fast-fail: 串行探测时若连续 N 次返回 status==0 (网络层错 / 目标不通),
+    立刻跳出 (不再浪费 sum(剩下路径的 timeout)). 对死主机显著省时:
+    之前每次全跑 22 路径 × timeout, 现在前 4 次都失败就放弃.
+
     :return: dict 形如 ``{"/actuator/env": (200, "..."), "/wp-admin/": (404, "")}``.
              全部 UNREACHABLE 时 dict 空 (caller 据此返回 UNREACHABLE).
     """
     base_url = f"{scheme}://{host}:{port}"
     out: dict = {}
+    consecutive_failures = 0
+    FAST_FAIL_THRESHOLD = 4
     for path in PROBE_PATHS:
         status, body = _http_probe(base_url, path, timeout=timeout, ua=ua)
         if status == 0:
+            consecutive_failures += 1
+            if consecutive_failures >= FAST_FAIL_THRESHOLD:
+                break
             continue
+        consecutive_failures = 0
         out[path] = (status, body)
     return out
 
@@ -397,7 +422,11 @@ def try_fingerprint(
             error_msg="all probes unreachable",
         )
 
-    # 全部 404? 提前 NOT_FOUND
+    # 全部 404 (含 400 / 405) → NOT_FOUND 短路.
+    # 语义: 服务可达 (HTTP 套接字握手成功), 只是目标路径都没命中 —
+    # 这是 "没匹配到指纹" 的最强信号, 不再跑 11 个 matchers 徒增 CPU.
+    # 注意: NOT_FOUND ≠ UNREACHABLE — 前者是协议级 4xx, 后者是网络层错.
+    # caller 把 NOT_FOUND 计入 0 hits 是预期的, 不影响 error_count.
     if all(info[0] in (404, 400, 405) for info in data.values()):
         return ScanResult(
             status=ScanStatus.NOT_FOUND,

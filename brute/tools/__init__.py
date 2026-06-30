@@ -68,17 +68,53 @@ _LOCAL = (
     "login_result",
     "mysql_raw_client",
     "mysql_utils",
-    "net_utils",          # 新增 — 端口预检等网络工具
+    "net_utils",          # 端口预检等网络工具
     "proxy_89ip",
+    "proxy_chain",        # v2.2.0 P1-3: 协议级代理 (SOCKS5/4/HTTP CONNECT) — 自检 server + 3 入口
     "redis_raw_client",
     "redis_utils",
     "socket_split",
     "ssh_tools",
     "vcode_solver",
-    "waf_detect",          # WAF Round: 探测 + 主动指纹 (mysql + redis)
+    "waf_detect",          # WAF Round: 探测 + 主动指纹 (mysql + redis + mssql + postgres + mongodb + smb)
     "web_autodetect",
     "web_client",
     "web_utils",
+    # === Phase 1 (2026-06-29) 内网爆破协议层 (9 个, 3 组 × 3 个) ===
+    # 数据库类 (agent-A)
+    "mssql_utils",         # TDS 7.x (PRELOGIN + LOGIN7)
+    "postgres_utils",      # PG 3.0 (StartupMessage + MD5 auth)
+    "mongodb_utils",       # OP_MSG + SCRAM-SHA-1
+    # Windows 远程类 (agent-B)
+    "smb_utils",           # pysmb wrapper
+    "rdp_utils",           # rdpy wrapper
+    "vnc_utils",           # RFB 3.8 自写 (server version + VNC Auth DES)
+    # 旧协议类 (agent-C)
+    "snmp_utils",          # SNMPv2c 自写 (BER 编码 + UDP GET)
+    "ftp_utils",           # stdlib ftplib
+    "telnet_utils",        # 自写 socket (telnetlib 3.11 已删)
+    # === v1.2.0 (2026-06-29) web 应用漏洞扫描协议层 (12 个 utils) ===
+    # 注入类 (agent-recon)
+    "sqli_utils",          # SQL 注入 (boolean/time/error/UNION)
+    "xss_utils",           # XSS (reflected/DOM/属性/Cookie)
+    "ssrf_utils",          # SSRF + 开放重定向
+    "cmdi_utils",          # 命令注入 (Bash/Shlex)
+    # 服务端 (agent-vuln)
+    "ssti_utils",          # SSTI / 表达式注入
+    "deser_utils",         # Fastjson / Jackson 反序列化
+    "shiro_utils",         # Shiro 反序列化 (CBC/GCM 默认 KEY)
+    "jwt_utils",           # JWT 算法绕过 (alg=none / 弱密钥)
+    # 业务类 (agent-misc)
+    "upload_utils",        # 文件上传 (NullByte/MIME/文件头/CVE-2017-15715)
+    "auth_bypass_utils",   # 认证绕过 / 越权
+    "crypto_utils",        # 前端加密表单绕过 (CryptoJS.AES/RSA/HMAC)
+    "sensitive_utils",     # 敏感信息泄漏 (OpenAPI/Swagger/Git Repository)
+    # 通用类型 (v1.2.0)
+    "vuln_result",         # VulnResult 4 态枚举 + dataclass (12 utils 共用)
+    # === v1.3.0 (2026-06-29) WAF 绕过 payload 变形器 ===
+    "bypass_mutator",      # 6 维度变形: HeaderPool/MethodSwapper/ContentTypeNegotiator/PathMutator/URLEncoder/BypassEngine
+    # === v2.2.0 (2026-06-30) P1-2 nuclei 集成子协议层 ===
+    "nuclei_utils",        # nuclei v3.x CLI 调用 + JSONL 解析 + 4 态分类
 )
 _SHARED = ("result_writer", "dict_loader", "redis_brute_io")
 _PREFIX = "brute.tools"

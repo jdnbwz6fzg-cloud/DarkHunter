@@ -50,12 +50,21 @@ _PARENT_TOOLS = _THIS_DIR.parents[1] / "tools"
 
 _LOCAL = (
     "address_tool",
+    "behavior_rules",     # NEW v1.5.0
+    "content_rules",      # NEW v1.5.0
     "dir_scanner",
+    "encode_rules",       # NEW v1.5.0
     "host_scanner",
     "ip2domain_scanner",
+    "port_rules",         # NEW v1.5.0
     "port_scanner",
     "scan_result",
+    "scapy_compat",
+    "snmp_probe",
     "subdomain_scanner",
+    "syn_scanner",
+    "udp_scanner",
+    "unauth_probe",       # NEW v2.1.0 (2026-06-30 P0-1) 11 个未授权探测协议层
 )
 _SHARED = ("result_writer", "dict_loader", "redis_brute_io")
 _PREFIX = "recon.tools"

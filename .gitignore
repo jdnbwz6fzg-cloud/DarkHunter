@@ -74,6 +74,9 @@ _*_out.txt
 *.locked
 *.runtime.log
 
+# v2.1.0+ scan / brute 子工具落盘结果目录 (chain_audit + nuclei + web_vuln_scan)
+/results/
+
 # 顶层凭据文件 (用户需自行提供)
 passwd.txt
 user.txt
@@ -104,6 +107,39 @@ compare_*.py
 final_compare.py
 enrich_wordlists.py
 
+# user<TAB>pass 形式的凭据字典 (工具核心 IP, 不公开; 公开弱密码列表 OK)
+wordlists/mysql_default_creds.txt
+wordlists/ssh_default_creds.txt
+
+# === Phase 1 (2026-06-29) 内网爆破凭据字典 (TSV user<TAB>pass, 不公开) ===
+wordlists/mssql_default_creds.txt
+wordlists/postgres_default_creds.txt
+wordlists/mongodb_default_creds.txt
+wordlists/smb_default_creds.txt
+wordlists/rdp_default_creds.txt
+wordlists/vnc_default_creds.txt
+wordlists/ftp_default_creds.txt
+wordlists/telnet_default_creds.txt
+# 注: snmp_default_creds.txt (community string) 不收, 公开弱口令惯例 (public/private/...)
+
+# === v1.2.0 (2026-06-29) web 应用漏洞扫描字典 ===
+# payload 含公开利用链, 不入仓 (snmp-style 公开弱口令惯例)
+wordlists/sqli_payloads.txt
+wordlists/xss_payloads.txt
+wordlists/cmdi_payloads.txt
+wordlists/ssti_payloads.txt
+wordlists/deser_payloads.txt
+wordlists/upload_payloads.txt
+# 注: shiro_keys.txt / ssrf_targets.txt / crypto_js_libs.txt (公开弱口令 / 公开利用链) 不屏蔽
+
 # 探针测试输出日志
 /scan_*.log
 /darkhunter.log
+
+# v1.5.0 (2026-06-29) Vulinbox 在线靶场测试落盘 (本地调试用, 不入仓)
+/data/vulinbox_test/
+/tests/_vulinbox_*.py
+
+# 临时字典 / 调优残渣
+/wordlists/_tmp_*.txt
+/_t_valid_pwd.txt

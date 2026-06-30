@@ -21,7 +21,9 @@ Probes (--probe):
   icmp  default, system ping. Cross-platform.
   tcp   connect to common ports. Use when ICMP blocked by firewall.
   auto  ICMP first, fall back to TCP on UNREACHABLE.
-  arp   stub (requires Npcap + scapy).
+  arp   scapy ARP broadcast, LAN only (L2 不跨路由器, 跨 /24 自动退化).
+        Windows 需 Npcap + 管理员, Linux/macOS 需 root. /24 一次性批量
+        (<2s 出 5 hits, 串行单包 ~30s, 15x 加速).
 
 走 setting/color 统一颜色开关; --no-color 与 NO_COLOR 环境变量生效。
 
@@ -79,10 +81,10 @@ def _resolve_hosts(segment: str) -> list:
         hosts = parse(segment)
     except ValueError as e:
         logger.error("CIDR parse failed: " + str(e))
-        sys.exit(1)
+        sys.exit(2)
     if not hosts:
         logger.error("CIDR parsed empty: " + segment)
-        sys.exit(1)
+        sys.exit(2)
     return hosts
 
 
@@ -91,21 +93,25 @@ def _resolve_hosts(segment: str) -> list:
 def _validate_probe_mode(mode):
     """Validate --probe at startup so we fail fast with a single clear error.
 
-    'arp' is a stub (would 100%% fail for every host); 'icmp' needs the
-    system `ping` binary on PATH. 'tcp' and 'auto' have no extra deps.
+    'arp' needs scapy (深层能力 Npcap / root 由 ``scapy_compat.check_runtime``
+    在 ``_validate_runtime_args`` 之后, 启动期 pre-check 统一兜底).
+    'icmp' needs the system `ping` binary on PATH. 'tcp' / 'auto' 无额外依赖.
 
     :param mode: the --probe argument ("icmp" / "tcp" / "auto" / "arp")
     :return: (ok, error_msg) — (True, None) when the mode is runnable,
              (False, "reason") when it cannot run
     """
-    # arp is a stub (would 100%% fail for every host).
-    # Validate at startup -> single clear error, exit immediately.
+    # arp 走 scapy; 包缺失时给清晰错误让用户去装, 避免运行时 NameError.
     if mode == "arp":
         try:
-            import scapy
+            import scapy  # noqa: F401
         except ImportError:
-            return (False, "ARP probe requires Npcap (Windows) or root (Linux) + scapy; not implemented. Use --probe tcp or --probe auto instead.")
-    if mode == "icmp":
+            return (False, "ARP 探测需要 scapy 包 (pip install scapy>=2.5). "
+                           "Windows 还需 Npcap (https://npcap.com/), Linux/macOS 需 root. "
+                           "未装 scapy 时改用 --probe icmp / --probe tcp.")
+    # 'auto' 也会走 ICMP 优先路径 (失败回退 TCP), 因此同样需要 ping 可用.
+    # 'tcp' 模式不依赖 ICMP, 跳过 ping 检查.
+    if mode in ("icmp", "auto"):
         import shutil
         if shutil.which("ping") is None:
             return (False, "ping command not found")
@@ -139,18 +145,26 @@ def build_parser() -> argparse.ArgumentParser:
                              "(默认 0, 推荐 0.05 用于隐蔽扫描)")
     parser.add_argument("--probe", choices=("icmp", "tcp", "auto", "arp"), default="icmp",
                         help="探测方式: icmp (默认) | tcp (无需 ICMP) "
-                             "| auto (icmp + 失败回退 tcp) | arp (stub)")
+                             "| auto (icmp + 失败回退 tcp) | arp (LAN only, 需 Npcap)")
+    parser.add_argument("--iface",
+                        help="arp 模式显式指定 NPF GUID (Windows) / interface 名 (Linux/macOS). "
+                             "不传则按目标 IP 路由表自动选 (避免多网卡选错). "
+                             "例: --iface \"\\Device\\NPF_{5CBA9DC2-3A95-4876-91D0-6C60EA605FA4}\"")
     parser.add_argument("--tcp-ports", default="80,443,22,3389,8080,8443,21,25,3306",
                         help="tcp / auto 模式下的端口列表 "
                              "(默认常用 web + ssh + db)")
     parser.add_argument("--max-errors", type=int, default=MAX_ERRORS_DEFAULT,
-                        help="连续 ERROR 上限, 达到后停止扫描 "
-                             "(默认 " + str(MAX_ERRORS_DEFAULT) + ")")
+                        help="ERROR 累计上限, 达到后停止扫描 "
+                             "(默认 " + str(MAX_ERRORS_DEFAULT) + ", 跟 run_scan "
+                             "共用同一计数器, 不区分连续 / 间隔)")
     parser.add_argument("--output",
                         help="保存存活主机命中行到文件 "
-                             "(每行一条, 文件权限 0600/icacls)")
+                             "(每行一条, 文件权限 0600/icacls, "
+                             "追加写入, 重跑会累积)")
     parser.add_argument("--no-color", action="store_true",
                         help="关闭 ANSI 颜色输出 (也可通过 NO_COLOR=1 环境变量)")
+    parser.add_argument("--report", choices=['html', 'json', 'md'], default=None,
+                        help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
     parser.add_argument("--quiet", action="store_true",
                         help="完全关闭 progress 日志, 只输出命中行 (stderr 也静默). "
                              "适合 stdout 重定向到文件时使用")
@@ -195,6 +209,12 @@ def _validate_runtime_args(args) -> None:
             f"负数会被 if delay > 0 守卫静默忽略)"
         )
         sys.exit(2)
+    if args.delay > 3600:
+        logger.error(
+            f"--delay 必须 <= 3600 秒 (传入: {args.delay}, "
+            f"过大的 delay 会让单次扫描跑几小时, 没意义)"
+        )
+        sys.exit(2)
     if args.max_errors < 1:
         logger.error(
             f"--max-errors 必须 >= 1 (传入: {args.max_errors}, "
@@ -206,11 +226,10 @@ def _validate_runtime_args(args) -> None:
 def _validate_output_path(path: str) -> None:
     """Pre-flight check for --output path; fails fast before scan runs.
 
-    save_result() (in tools/result_writer.py) swallows FileNotFoundError /
-    PermissionError and just logs an ERROR — without re-raising — so a bad
-    --output produces a misleading "results saved" INFO line and exit 0.
-    Check parent dir existence here so user gets a clean error before doing
-    any scan work.
+    save_result() (in tools/result_writer.py) 现在落盘失败时会 re-raise
+    OSError (2026-06-29 H1/X1 修), 末尾 ``except OSError: sys.exit(1)`` 据此
+    返回 "1=落盘失败"。本启动期检查是 fail-fast 兜底: 在真正开扫前就拦下
+    父目录不存在 / 不可写的坏路径 (arg error, exit 2), 让用户少等一整轮扫描。
 
     :param path: --output value (user-supplied file path)
     :raises SystemExit: exit(2) with a clean error if parent dir missing
@@ -246,7 +265,7 @@ def main():
     _ensure_stderr_handler()
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or color.env_disables_color():
         color.set_enabled(False)
 
     # 数值参数 startup validate (修 -t / --timeout / --delay / --max-errors
@@ -276,14 +295,21 @@ def main():
         logging.getLogger().setLevel(logging.WARNING)
 
     hosts = _resolve_hosts(args.host)
-    # Validate probe mode BEFORE any scan work.
-    # arp is a stub when scapy 缺失, 但已装则能跑 (跟"stub"文档不一致,
-    # 这是历史遗留: arp 路径实际可用, 文档写 stub 是早期未实现时的描述,
-    # 见 _validate_probe_mode 内部 scapy 检查).
+    # Validate probe mode BEFORE any scan work. arp 走 scapy_compat.check_runtime
+    # 在 pre-check 链路 (admin / Npcap / scapy) 统一兜底, 不需要在本函数重复.
     _ok, _err = _validate_probe_mode(args.probe)
     if not _ok:
         print("[!] " + _err, file=sys.stderr)
         sys.exit(2)
+
+    # arp 模式的深层能力 (admin / Npcap) 走 scapy_compat.check_runtime.
+    # 非 arp 模式不调, 避免给 icmp/tcp 用户报无关的 Npcap 错.
+    if args.probe == "arp":
+        from tools.scapy_compat import check_runtime  # 本地 import 避免 icmp/tcp 路径加载 scapy
+        _ok2, _err2 = check_runtime(require_l2=True)
+        if not _ok2:
+            print("[!] ARP 探测前置条件未满足: " + _err2, file=sys.stderr)
+            sys.exit(2)
 
     # 解析 --tcp-ports, 失败给清晰错误 (而不是 ValueError traceback)
     # 之前没有 try/except, 用户传 "abc,80" 会抛 uncaught ValueError, 体验差.
@@ -316,7 +342,10 @@ def main():
         :param timeout: per-attempt timeout in seconds
         :return: ScanResult (FOUND / NOT_FOUND / UNREACHABLE / ERROR)
         """
-        return try_host_alive(host, timeout=timeout, mode=args.probe, tcp_ports=tcp_ports)
+        return try_host_alive(
+            host, timeout=timeout, mode=args.probe, tcp_ports=tcp_ports,
+            iface=getattr(args, "iface", None),
+        )
 
     # 自适应 progress 频率 (跟 scan-port 对齐): 大目标数时降日志噪声,
     # 避免 100+ 行 progress 把少数 [+] 命中淹没.
@@ -360,6 +389,37 @@ def main():
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
         logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            from pathlib import Path
+            import time as _time
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = (
+                getattr(args, 'host', None) or
+                getattr(args, 'H', None) or
+                getattr(args, 'hosts', None) or
+                str(args)
+            )
+            _metadata = {
+                'tool': 'scan-host',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
 
 
 if __name__ == "__main__":

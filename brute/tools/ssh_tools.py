@@ -27,6 +27,8 @@ import select
 import platform
 
 from .login_result import LoginResult, LoginStatus
+from setting.color import cprint  # codereview M3: GBK-safe print
+from tools.result_writer import mask_credential  # v2.3.0 codereview: SUCCESS msg 源端遮蔽(B-002)
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +36,20 @@ logger = logging.getLogger(__name__)
 class SSHUtil:
     """SSH 客户端工具，支持快速验证、交互终端、文件传输"""
 
-    def __init__(self, host, port=22, username='root', password=None, timeout=3):
+    def __init__(self, host, port=22, username='root', password=None, timeout=3,
+                 sock=None):
+        """
+        sock (v2.2.0 P1-3): 可选 paramiko 已连接或 socks.socksocket 实例,
+        传非 None 时跳过 paramiko 内部 socket.create_connection, 走代理链路。
+        典型用法: sock=socks.socksocket(); sock.set_proxy(SOCKS5, host, port) 后传进来。
+        默认 None → paramiko 内部直连 (向后兼容爆破场景)。
+        """
         self.host = host
         self.port = port
         self.username = username
         self.password = password
         self.timeout = timeout
+        self.sock = sock  # P1-3 透传给 paramiko client.connect(sock=self.sock)
         self.client = None
         self._connect()
 
@@ -60,7 +70,9 @@ class SSHUtil:
         try:
             self.client = paramiko.SSHClient()
             self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            self.client.connect(
+            # P1-3: sock= 透传, 支持 socks.socksocket 已 set_proxy 实例;
+            # 默认 None → paramiko 内部走 socket.create_connection (跟旧行为一致)
+            connect_kwargs = dict(
                 hostname=self.host,
                 port=self.port,
                 username=self.username,
@@ -70,8 +82,11 @@ class SSHUtil:
                 auth_timeout=self.timeout,
                 look_for_keys=False,
                 allow_agent=False,
-                compress=True
+                compress=True,
             )
+            if self.sock is not None:
+                connect_kwargs["sock"] = self.sock
+            self.client.connect(**connect_kwargs)
             transport = self.client.get_transport()
             if transport and transport.is_active():
                 logger.debug(f"SSH 连接成功: {self.host}:{self.port} 用户 {self.username}")
@@ -93,8 +108,13 @@ class SSHUtil:
             if self.client:
                 self.client.close()
             raise
-        except Exception as e:
+        except (paramiko.AuthenticationException, paramiko.SSHException, OSError, ValueError) as e:
             logger.error(f"SSH 连接失败: {e}")
+            if self.client:
+                self.client.close()
+            raise
+        except Exception as e:  # noqa: BLE001  # P3 B-KL-1 兜底: paramiko 自定义异常面广 (SSHException 子类数十种),保留兜底防漏
+            logger.error(f"SSH 连接失败 (未预期异常): {type(e).__name__}: {e}")
             if self.client:
                 self.client.close()
             raise
@@ -103,8 +123,10 @@ class SSHUtil:
         if self.client:
             try:
                 self.client.close()
-            except Exception:
-                pass
+            except (OSError, AttributeError) as e:
+                logger.debug(f"paramiko client.close() failed (transport likely released): {type(e).__name__}: {e}")
+            except Exception as e:  # noqa: BLE001  # P3 B-KL-1 兜底: fd 释放后任何异常都吞, 不影响业务
+                logger.debug(f"paramiko client.close() 未预期异常: {type(e).__name__}: {e}")
 
     def __enter__(self):
         return self
@@ -126,25 +148,25 @@ class SSHUtil:
         - 命令发送后 sleep 0.3s 缓冲服务端响应
         """
         if not self.is_connected():
-            print("[-] SSH 连接已断开")
+            cprint("[-] SSH 连接已断开")
             return
 
         channel = self.client.invoke_shell()
         # 读取初始横幅
         time.sleep(0.5)
         output = self._recv_all(channel)
-        print(output, end='')
+        cprint(output, end='')
 
-        print("进入交互式终端，输入 'q' / 'quit' / 'exit' 返回上层菜单")
+        cprint("进入交互式终端，输入 'q' / 'quit' / 'exit' 返回上层菜单")
         while True:
             command = input()
             if command.strip().lower() in ('q', 'quit', 'exit'):
-                print("退出交互终端")
+                cprint("退出交互终端")
                 break
             channel.send(command + '\n')
             time.sleep(0.3)
             result = self._recv_all(channel)
-            print(result)
+            cprint(result)
         channel.close()
 
     def _recv_all(self, channel, timeout=0.5) -> str:
@@ -165,7 +187,11 @@ class SSHUtil:
                         if not chunk:
                             break
                         data += chunk
-                    except Exception:
+                    except (OSError, AttributeError) as e:
+                        logger.debug(f"channel recv failed (Windows poll loop, breaking): {type(e).__name__}: {e}")
+                        break
+                    except Exception as e:  # noqa: BLE001  # P3 B-KL-1 兜底: channel 关闭时 recv 抛多种异常
+                        logger.debug(f"channel recv 未预期异常 (Windows): {type(e).__name__}: {e}")
                         break
                 else:
                     time.sleep(0.05)
@@ -178,7 +204,11 @@ class SSHUtil:
                         if not chunk:
                             break
                         data += chunk
-                    except Exception:
+                    except (OSError, AttributeError) as e:
+                        logger.debug(f"channel recv failed (POSIX select loop, breaking): {type(e).__name__}: {e}")
+                        break
+                    except Exception as e:  # noqa: BLE001  # P3 B-KL-1 兜底: channel 关闭时 recv 抛多种异常
+                        logger.debug(f"channel recv 未预期异常 (POSIX): {type(e).__name__}: {e}")
                         break
                 else:
                     time.sleep(0.05)
@@ -192,17 +222,20 @@ class SSHUtil:
         :raises Exception: SFTP 错误(权限 / 磁盘满 / 路径不存在)统一打印不重抛
         """
         if not self.is_connected():
-            print("[-] SSH 连接已断开")
+            cprint("[-] SSH 连接已断开")
             return
         try:
             sftp = self.client.open_sftp()
             sftp.put(local_path, remote_path)
             sftp.close()
-            print(f"[+] 上传成功: {local_path} → {remote_path}")
+            cprint(f"[+] 上传成功: {local_path} → {remote_path}")
             logger.info(f"文件上传: {local_path} -> {remote_path}")
-        except Exception as e:
+        except (paramiko.SSHException, OSError, IOError) as e:
             logger.error(f"上传失败: {e}")
-            print(f"[-] 上传失败: {e}")
+            cprint(f"[-] 上传失败: {e}")
+        except Exception as e:  # noqa: BLE001  # P3 B-KL-1 兜底: paramiko SFTP 自定义异常 (SFTPError 等)
+            logger.error(f"上传失败 (未预期异常): {type(e).__name__}: {e}")
+            cprint(f"[-] 上传失败: {e}")
 
     def download_file(self, remote_path: str, local_path: str) -> None:
         """SFTP 下载远端文件到本地
@@ -212,17 +245,20 @@ class SSHUtil:
         :raises Exception: SFTP 错误统一打印不重抛
         """
         if not self.is_connected():
-            print("[-] SSH 连接已断开")
+            cprint("[-] SSH 连接已断开")
             return
         try:
             sftp = self.client.open_sftp()
             sftp.get(remote_path, local_path)
             sftp.close()
-            print(f"[+] 下载成功: {remote_path} → {local_path}")
+            cprint(f"[+] 下载成功: {remote_path} → {local_path}")
             logger.info(f"文件下载: {remote_path} -> {local_path}")
-        except Exception as e:
+        except (paramiko.SSHException, OSError, IOError) as e:
             logger.error(f"下载失败: {e}")
-            print(f"[-] 下载失败: {e}")
+            cprint(f"[-] 下载失败: {e}")
+        except Exception as e:  # noqa: BLE001  # P3 B-KL-1 兜底: paramiko SFTP 自定义异常 (SFTPError 等)
+            logger.error(f"下载失败 (未预期异常): {type(e).__name__}: {e}")
+            cprint(f"[-] 下载失败: {e}")
 
     def run_menu(self) -> None:
         """启动后利用菜单(交互式:命令交互 / 文件上传 / 文件下载 / 退出)
@@ -235,11 +271,11 @@ class SSHUtil:
         - 其它: 提示输入有误,继续循环
         """
         while True:
-            print("\n====== 智慧SSH安全终端 ======")
-            print("1. 命令交互")
-            print("2. 文件上传")
-            print("3. 文件下载")
-            print("0. 安全退出")
+            cprint("\n====== 智慧SSH安全终端 ======")
+            cprint("1. 命令交互")
+            cprint("2. 文件上传")
+            cprint("3. 文件下载")
+            cprint("0. 安全退出")
             choice = input("请输入您的选择: ").strip()
             if choice == '1':
                 self.interactive_shell()
@@ -252,14 +288,19 @@ class SSHUtil:
                 local = input("请输入本地文件路径: ").strip()
                 self.download_file(remote, local)
             elif choice == '0':
-                print("安全退出")
+                cprint("安全退出")
                 break
             else:
-                print("输入有误，请重新输入")
+                cprint("输入有误，请重新输入")
 
 
-def try_ssh_login(host, port, username, password, timeout=3, delay=0):
+def try_ssh_login(host, port, username, password, timeout=3, delay=0, sock=None):
     """轻量验证函数,用于爆破 — 返回 LoginResult(与 try_redis/mysql/web_login 对齐)
+
+    sock (v2.2.0 P1-3): 可选 paramiko 透传的 socket 实例 (socks.socksocket 已 set_proxy),
+    用于走 SOCKS5 代理。默认 None → 直连 (跟旧行为一致, 不影响 brute_reuse.py 调用)。
+    注入点: ssh_brute.scan_target 用 functools.partial(try_ssh_login, sock=proxy_sock) 绑定,
+    避免改 task tuple 形状 (会破坏 run_brute 的 6 元契约)。
 
     D1 修订:从返回 ('success'|'denied'|'error', msg) tuple 改成返回 LoginResult,
     错误分类与项目其他爆破工具对齐:
@@ -279,8 +320,10 @@ def try_ssh_login(host, port, username, password, timeout=3, delay=0):
     if delay > 0:
         time.sleep(delay * random.uniform(0.7, 1.3))
     try:
-        with SSHUtil(host, port, username, password, timeout) as ssh:
-            msg = f"[+] {host}:{port} 存在弱口令 {username} / {password}"
+        with SSHUtil(host, port, username, password, timeout, sock=sock) as ssh:
+            # §2.4 + §6.1: 源端 mask_credential 避免进 log/stdout/落盘
+            # 分隔符 `|` 对齐 mysql/redis/web 风格,便于 brute_runner._PASSWORD_MSG_PATTERNS 兜底识别
+            msg = f"[+] {host}:{port} 存在弱口令 用户名: {username} | 密码: {mask_credential(password)}"
             return LoginResult(status=LoginStatus.SUCCESS, password=password, error_msg=msg)
     except paramiko.AuthenticationException:
         return LoginResult(status=LoginStatus.DENIED, password=password)

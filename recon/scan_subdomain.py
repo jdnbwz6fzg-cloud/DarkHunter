@@ -19,6 +19,7 @@ For authorized testing only — unauthorized scanning is illegal.
 """
 from __future__ import annotations
 import argparse
+import ipaddress
 import logging
 import os
 import sys
@@ -165,7 +166,9 @@ def _normalize_host(host: str) -> tuple[str | None, str]:
         (None, reason_str)            非法, reason 解释原因
 
     Rules: strip / lowercase / drop trailing dot; reject empty, whitespace
-    (space/tab/newline), and single-label names (no '.').
+    (space/tab/newline), single-label names (no '.'), pure IP literals
+    (子域扫描必须基于域名, 不接受 IP 字面量), and empty dot-labels
+    (e.g. ``foo..bar`` 因 '.split(".")' 产生空段).
     """
     if not isinstance(host, str):
         return None, f"必须是字符串, 收到 {type(host).__name__}"
@@ -176,6 +179,17 @@ def _normalize_host(host: str) -> tuple[str | None, str]:
         return None, "含空白字符 (空格/Tab/换行)"
     if h.count(".") < 1:
         return None, "无顶级域 (子域扫描需要形如 example.com 的域名, 'localhost' / 'host' 不支持)"
+    # 拒绝纯 IP 字面量: 子域扫描必须以域名为基础, 传 IP 没意义 (反之请用 scan-host).
+    # 用 ipaddress.ip_address 兜 IPv4 + IPv6 (含压缩写法 ::1, fe80::1 等).
+    try:
+        ipaddress.ip_address(h)
+        return None, "子域扫描需要域名, 不接受 IP 字面量"
+    except ValueError:
+        pass
+    # 拒绝空 label (foo..bar / .example.com / example..com 等): 拆段后
+    # 任意一段为 '' 即视为格式错误, 避免后续 gethostbyname 抛 ambiguous 错.
+    if any(label == "" for label in h.split(".")):
+        return None, "含空标签 (连续 '.' 或首尾 '.', 例: foo..bar / .example.com)"
     return h, ""
 
 
@@ -301,13 +315,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="每次尝试间隔秒数 (per-worker jitter, "
                         "默认 0, 推荐 0.05 防本地 resolver 限速)")
     p.add_argument("--max-errors", type=int, default=MAX_ERRORS_DEFAULT,
-                   help=f"连续协议错误上限 (默认 {MAX_ERRORS_DEFAULT})")
+                   help=f"协议错误累计上限 (默认 {MAX_ERRORS_DEFAULT})")
     p.add_argument("--output",
                    help="保存命中的子域到文件 (权限 0600, "
                         "格式: sub -> ip)")
     p.add_argument("--no-color", action="store_true",
                    help="关闭 ANSI 颜色输出 (也可通过 NO_COLOR=1 环境变量). "
                         "强制绿色 [+] 命中行变成纯文本, 适合管道 / 日志归档")
+    p.add_argument("--report", choices=['html', 'json', 'md'], default=None,
+                   help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
     p.add_argument("--quiet", action="store_true",
                    help="完全关闭 progress 日志, 只输出命中行 (stderr 也静默). "
                         "适合 stdout 重定向到文件时使用")
@@ -334,7 +350,7 @@ def main():
     _ensure_stderr_handler()
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or color.env_disables_color():
         color.set_enabled(False)
 
     # 数值参数 startup validate (修 -t / --timeout / --delay / --max-errors
@@ -417,6 +433,37 @@ def main():
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
         logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            from pathlib import Path
+            import time as _time
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = (
+                getattr(args, 'host', None) or
+                getattr(args, 'H', None) or
+                getattr(args, 'hosts', None) or
+                str(args)
+            )
+            _metadata = {
+                'tool': 'scan-subdomain',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
 
 
 if __name__ == "__main__":

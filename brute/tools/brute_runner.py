@@ -19,11 +19,41 @@
 from __future__ import annotations
 
 import logging
+import re
+import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Iterable, Optional
 
+from tools.result_writer import mask_credential
+
 logger = logging.getLogger(__name__)
+
+
+# === H3 通用兜底:SUCCESS 命中的 error_msg 内嵌明文 password 时强制遮蔽 ===
+# 业务层 (web_utils / redis_utils / mysql_utils / ssh_utils) 应该已经在生成
+# error_msg 时走 mask_credential,但任何子工具新增时漏写都会被这条兜住。
+# 仅 SUCCESS 状态 mask;DENIED/UNREACHABLE/ERROR 不动 (那些 error_msg 不应含 password)。
+# 注:Py3.8 narrow-build 在 CJK 前缀后 \S+ 不匹配(已知 quirk),改用 (.+?) + 行尾/空白边界,跨版本一致。
+# v2.3.0 codereview B-021:兜底同时支持 "密码:" / "password:" / "pwd:" (mysql/ssh/mssql/pg/mongo/smb/rdp/telnet/vnc 11 处源端已 mask + 这里再兜一次)。
+_PASSWORD_MSG_PATTERNS = re.compile(
+    r'(密码:|password:|pwd:)(.+?)(?=\s|$)', re.IGNORECASE
+)
+
+
+def _mask_password_in_msg(msg: str) -> str:
+    """通用兜底:LoginResult.error_msg 内嵌明文 password → mask。
+
+    检测 "密码:" / "password:" / "pwd:" 后面到行尾/空白分隔符的 token 用 mask_credential 包裹。
+    仅用于 SUCCESS 命中(其他 status 调用就是 no-op,error_msg 本就无 password)。
+    """
+    if not msg:
+        return msg or ""
+
+    def _replace(m):
+        return f"{m.group(1)}{mask_credential(m.group(2))}"
+
+    return _PASSWORD_MSG_PATTERNS.sub(_replace, msg)
 
 
 # 进度日志中额外的字段(可选,例如 web_brute 拼 "代理存活:X")
@@ -131,8 +161,8 @@ def run_brute(
                 try:
                     err_repr = repr(e).encode("ascii", errors="replace").decode("ascii")
                     logger.error(f"future.result() exception (framework bug): {err_repr}")
-                except Exception:
-                    logger.error("future.result() exception (framework bug, serialize failed)")
+                except Exception as inner_e:
+                    logger.error(f"future.result() exception (framework bug, serialize failed): {type(inner_e).__name__}: {inner_e}")
                 error_count += 1
                 continue
 
@@ -146,14 +176,17 @@ def run_brute(
             # ===== 3) 状态分发 =====
             if result.status.name == "SUCCESS":
                 if result.error_msg:
-                    logger.info(result.error_msg)
+                    # H3 兜底:任何子工具忘加 mask_credential 都由这里补齐 (web_utils 已自带 mask,
+                    # 但保险起见再过一遍 _mask_password_in_msg, 二重保险, 幂等)
+                    masked_msg = _mask_password_in_msg(result.error_msg)
+                    logger.info(masked_msg)
                     if not suppress_print:
                         # Round 5: 防 stdout latin-1 / GBK 下中文 print 抛 UnicodeEncodeError
                         # 用 errors="replace" 兜底, 替换不可编码字符为 � (不会中断爆破)
                         try:
-                            print(result.error_msg)
-                        except UnicodeEncodeError as e:
-                            sys.stdout.write(result.error_msg.encode("utf-8", errors="replace").decode("utf-8", errors="replace") + "\n")
+                            print(masked_msg)
+                        except UnicodeEncodeError:
+                            sys.stdout.write(masked_msg.encode("utf-8", errors="replace").decode("utf-8", errors="replace") + "\n")
                 found.append(task)
                 if not find_all:
                     stop_flag = True

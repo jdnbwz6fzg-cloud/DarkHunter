@@ -46,6 +46,33 @@ SUB_TOOLS: tuple[SubToolDef, ...] = (
     SubToolDef("ssh-brute",      "brute.ssh_brute",      "ssh_brute_desc",      CATEGORY_BRUTE),
     SubToolDef("web-brute",      "brute.web_brute",      "web_brute_desc",      CATEGORY_BRUTE),
     SubToolDef("brute-reuse",    "brute.brute_reuse",    "brute_reuse_desc",    CATEGORY_BRUTE),
+    # === Phase 1 (2026-06-29) 内网爆破协议补全, 9 个新 brute ===
+    # 数据库类 (agent-A)
+    SubToolDef("mssql-brute",     "brute.mssql_brute",     "mssql_brute_desc",     CATEGORY_BRUTE),
+    SubToolDef("postgres-brute",  "brute.postgres_brute",  "postgres_brute_desc",  CATEGORY_BRUTE),
+    SubToolDef("mongodb-brute",   "brute.mongodb_brute",   "mongodb_brute_desc",   CATEGORY_BRUTE),
+    # Windows 远程类 (agent-B)
+    SubToolDef("smb-brute",       "brute.smb_brute",       "smb_brute_desc",       CATEGORY_BRUTE),
+    SubToolDef("rdp-brute",       "brute.rdp_brute",       "rdp_brute_desc",       CATEGORY_BRUTE),
+    SubToolDef("vnc-brute",       "brute.vnc_brute",       "vnc_brute_desc",       CATEGORY_BRUTE),
+    # 旧协议类 (agent-C)
+    SubToolDef("snmp-brute",      "brute.snmp_brute",      "snmp_brute_desc",      CATEGORY_BRUTE),
+    SubToolDef("ftp-brute",       "brute.ftp_brute",       "ftp_brute_desc",       CATEGORY_BRUTE),
+    SubToolDef("telnet-brute",    "brute.telnet_brute",    "telnet_brute_desc",    CATEGORY_BRUTE),
+    # === v1.2.0 (2026-06-29) web 应用漏洞扫描 ===
+    SubToolDef("web-vuln-scan",   "brute.web_vuln_scan",   "web_vuln_scan_desc",   CATEGORY_BRUTE),
+    # === v1.3.0 (2026-06-29) WAF 绕过 payload 变形器 (独立子工具, 跟 web-vuln-scan 平级) ===
+    SubToolDef("web-waf-bypass",  "brute.web_waf_bypass",  "web_waf_bypass_desc",  CATEGORY_BRUTE),
+    # === v1.4.0 (2026-06-29) scapy 融合升级 — 2 个新 recon 探测子工具 ===
+    SubToolDef("scan-udp",        "recon.scan_udp",        "scan_udp_desc",        CATEGORY_RECON),
+    SubToolDef("scan-stealth",    "recon.scan_stealth",    "scan_stealth_desc",    CATEGORY_RECON),
+    # === v1.5.0 (2026-06-29) 应急响应实时抓包 + 恶意流量检测 ===
+    SubToolDef("sniff-alert",     "recon.sniff_alert",     "sniff_alert_desc",     CATEGORY_RECON),
+    # === v2.1.0 (2026-06-30) 未授权配置探测 + 报告生成器 (P0-1 / P0-3) ===
+    SubToolDef("scan-unauth",     "recon.scan_unauth",     "scan_unauth_desc",     CATEGORY_RECON),
+    SubToolDef("report",          "tools.report_generator","report_desc",          CATEGORY_RECON),
+    # === v2.2.0 (2026-06-30) Nuclei 集成 (P1-2) ===
+    SubToolDef("nuclei-brute",    "brute.nuclei_brute",    "nuclei_brute_desc",    CATEGORY_BRUTE),
 )
 
 

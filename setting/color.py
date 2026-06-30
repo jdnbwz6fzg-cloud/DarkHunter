@@ -72,11 +72,11 @@ def _detect() -> bool:
     """检测是否应该输出颜色.
 
     优先级 (高 -> 低):
-      1. 环境变量 NO_COLOR 存在 -> 关
+      1. 环境变量 NO_COLOR 非空 -> 关 (空串视为未设, 遵循 no-color.org)
       2. stdout 不是 TTY (如重定向到文件/管道) -> 关
       3. 否则开
     """
-    if os.environ.get("NO_COLOR") is not None:
+    if env_disables_color():
         return False
     if not hasattr(sys.stdout, "isatty"):
         return False
@@ -84,6 +84,20 @@ def _detect() -> bool:
         return bool(sys.stdout.isatty())
     except (ValueError, OSError):
         return False
+
+
+def env_disables_color() -> bool:
+    """NO_COLOR 环境变量是否要求关闭颜色.
+
+    遵循 https://no-color.org/ : 仅当 NO_COLOR **存在且非空** 时关色;
+    空串 (``NO_COLOR=``) 视为未设, 不关色。统一供 ``_detect`` 与各
+    子工具/调度入口的 ``--no-color`` 门控复用, 避免各处 inline
+    ``os.environ.get("NO_COLOR") is not None`` 把空串误判为关
+    (2026-06-29 codereview X3 修)。
+
+    :return: True=应关色; False=不因 NO_COLOR 关色
+    """
+    return bool(os.environ.get("NO_COLOR"))
 
 
 def set_enabled(value: bool) -> None:

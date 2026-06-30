@@ -231,7 +231,8 @@ class MysqlRawClient:
             # 0x00 = OK,认证成功
         except (MysqlAuthError, MysqlError):
             raise
-        except Exception:
+        except Exception as e:
+            logger.debug(f"mysql 认证握手兜底异常 (close+re-raise): {type(e).__name__}: {e}")
             self.close()
             raise
 
@@ -411,9 +412,10 @@ class MysqlRawClient:
             # 读第一行
             row = self._read_packet()
             return self._parse_row(row)
-        except Exception:
+        except Exception as e:
             # 任何异常(协议错 / 内存上限 / 对端关闭)前显式 close,
             # 避免 fd 泄漏到 __exit__(M8 + M10)
+            logger.debug(f"mysql 查询兜底异常 (close+re-raise): {type(e).__name__}: {e}")
             self.close()
             raise
 

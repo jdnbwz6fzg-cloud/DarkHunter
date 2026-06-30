@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "darkhunter"
-version = "1.0.0"
+version = "3.0.1"
 description = "DarkHunter - 漏扫探测+弱口令爆破一体化安全工具 (自写协议 + ThreadPool + per-worker jitter)"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -30,7 +30,8 @@ dependencies = [
     "urllib3>=1.21",
 ]
 
-# console_scripts: `pip install -e .` 后注册 11 个子工具 + 1 个顶层 darkhunter
+# console_scripts: `pip install -e .` 后注册 28 个子工具 + 1 个顶层 darkhunter
+# v3.0 codereview (C-001 fix): 补全 v1.4.0~v2.2.0 期间新增的 17 个子工具入口
 [project.scripts]
 darkhunter      = "darkhunter:main"
 scan-host       = "recon.scan_host:main"
@@ -39,11 +40,28 @@ scan-dir        = "recon.scan_dir:main"
 scan-subdomain  = "recon.scan_subdomain:main"
 scan-ip2domain  = "recon.scan_ip2domain:main"
 scan-fingerprint = "recon.scan_fingerprint:main"
+scan-udp        = "recon.scan_udp:main"
+scan-stealth    = "recon.scan_stealth:main"
+scan-unauth     = "recon.scan_unauth:main"
+sniff-alert     = "recon.sniff_alert:main"
 mysql-brute     = "brute.mysql_brute:main"
 redis-brute     = "brute.redis_brute:main"
 ssh-brute       = "brute.ssh_brute:main"
 web-brute       = "brute.web_brute:main"
 brute-reuse     = "brute.brute_reuse:main"
+mssql-brute     = "brute.mssql_brute:main"
+postgres-brute  = "brute.postgres_brute:main"
+mongodb-brute   = "brute.mongodb_brute:main"
+smb-brute       = "brute.smb_brute:main"
+rdp-brute       = "brute.rdp_brute:main"
+vnc-brute       = "brute.vnc_brute:main"
+snmp-brute      = "brute.snmp_brute:main"
+ftp-brute       = "brute.ftp_brute:main"
+telnet-brute    = "brute.telnet_brute:main"
+nuclei-brute    = "brute.nuclei_brute:main"
+web-vuln-scan   = "brute.web_vuln_scan:main"
+web-waf-bypass  = "brute.web_waf_bypass:main"
+report          = "tools.report_generator:main"
 
 # 包发现: setuptools find_packages + py-modules (顶层 darkhunter.py)
 # recon/tools 和 brute/tools 的 __init__.py 用 importlib 把模块挂到 sys.modules
@@ -64,3 +82,37 @@ packages = [
 # 排除无关文件 / 编辑器临时文件
 [tool.setuptools.exclude-package-data]
 "*" = ["test_*.txt", "test_*.log", "*.pin", "*.locked"]
+
+# pytest 套件化 (v2.2.0 — P1-1 落地, v2.3.1 调优)
+# 双命名兼容: test_*.py (新写) + verify_*.py (历史直跑式)
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+python_files = ["test_*.py", "verify_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = [
+    "-v",
+    "--tb=short",
+    "--color=yes",
+    "-p no:cacheprovider",
+    "--strict-markers",   # Pytest-#2 fix: 未登记 marker 立即报错
+    "--maxfail=10",       # Pytest-#2 fix: 累积 10 个 fail 即停, 避免 CI 噪声
+    "-ra",                # Pytest-#2 fix: 简报 (skip / xfail / pass 全列)
+    # 未来: pytest-xdist 集成 -n auto todo (Pytest-#24, 暂不动)
+]
+markers = [
+    "slow: 慢测试 (本地跳过, CI 不跑)",
+    "smoke: 烟雾测试 (快速 smoke check)",
+    "web_e2e: Web 端到端测试 (需要真实 HTTP 服务)",
+    "vcode: 验证码 / 凭据穷举测试",
+    "sniff: 抓包相关测试 (需要 scapy/npcap)",
+    "vulnbox: 需要 Vulinbox 在线 (CI 不跑)",
+    "skip_ci: CI 跳过 (本地工具依赖)",
+]
+
+[project.urls]  # Pytest-#20 fix: PyPI / GitHub 集成, 让 `pip show darkhunter` 看到链接
+Homepage = "https://github.com/jdnbwz6fzg-cloud/DarkHunter"
+Repository = "https://github.com/jdnbwz6fzg-cloud/DarkHunter"
+Issues = "https://github.com/jdnbwz6fzg-cloud/DarkHunter/issues"
+Changelog = "https://github.com/jdnbwz6fzg-cloud/DarkHunter/blob/main/CHANGELOG.md"

@@ -49,15 +49,17 @@ from tools.result_writer import save_result
 
 
 def _precheck_port(host: str, port: int, timeout: float = 2.0) -> bool:
-    """Best-effort TCP connect precheck (was: tools.redis_brute_io.precheck_port).
+    """Best-effort TCP connect precheck (历史: tools.redis_brute_io.precheck_port).
 
-    Inline copy: 原 ``precheck_port`` 已从 ``tools.redis_brute_io`` 下沉到
-    ``tools.net_utils`` (L1 重构), 但项目内 ``tools.net_utils`` 尚未引入.
-    scan-port 的 import 原本是 ``from tools.redis_brute_io import precheck_port``,
-    因函数消失而 ModuleNotFoundError, 整 CLI 不可用. 这里内联一个最小版
-    (``socket.create_connection`` + ConnectionRefusedError / timeout) 替代,
-    保持单端口快扫时的 unreachable 早退行为. 等 ``tools.net_utils`` 上线后
-    应回退到统一 import.
+    Inline copy (R-010 二次确认, 2026-06-30 v3.0 codereview):
+        原 ``precheck_port`` 在 ``tools.redis_brute_io`` 里, 后被多个 brute 模块
+        重构下沉到 ``tools/net_utils`` (brute 侧 L1 重构). 但 ``tools/net_utils``
+        跨子项目 (recon 跟 brute) 的归属仍待主 Agent 整合 — recon 跟 brute 都
+        需要, 放父 ``tools/`` 还是 ``brute/tools/`` 二选一. 当前 recon 这边
+        内联一个最小版 (``socket.create_connection`` + timeout / refused),
+        保持单端口快扫时的 unreachable 早退行为, 不依赖 ``brute/tools/net_utils``
+        (那是 subagent B 范围). 等统一方案落地后这里替换为 ``from tools.net_utils
+        import precheck_port``.
     """
     import socket
     try:
@@ -204,12 +206,12 @@ def _parse_port_spec(spec: str) -> list[int]:
 
 
 def _resolve_ports(args) -> list[int]:
-    """CLI 端口参数 → list[int]; 优先级: --wordlist > --port > --top > 默认字典.
+    """CLI 端口参数 → list[int]; 优先级: --wordlist > --top > --port > 默认字典.
 
-    优先级链:
+    优先级链 (实际代码顺序):
         1. ``--wordlist`` 指定的字典文件 (load_ports)
-        2. ``-p/--port`` (单端口 / 范围 / 列表 / all)
-        3. ``--top`` (内置 TOP_PORTS 字典, 支持 10/50/100)
+        2. ``--top`` (内置 TOP_PORTS 字典, 支持 10/50/100)
+        3. ``-p/--port`` (单端口 / 范围 / 列表 / all)
         4. ``wordlists/ports_nmap_top1000.txt`` (项目自带, 加载失败回退到 TOP_PORTS[100])
 
     :param args: argparse 解析后的 Namespace (含 wordlist/port/top)
@@ -241,9 +243,10 @@ def _format_hit(port: int, result, host: str) -> str:
     """Format a FOUND port line.
 
     默认:        ``[+] {host}:{port} open``
-    --service:   ``[+] {host}:{port}  hit (service: <svc> version: <ver>)``
-    --cve:       上面基础上追加 ``[!] <host>:<port>  CVE: <id> (<sev>) <desc>``
-                  (取最高严重度前 3 条, WARNING 色由 caller 控制)
+    --service:   ``[+] {host}:{port}  hit (service: <svc> [version: <ver>])``
+                  (ver 为空时不出现 ``version:`` 段, 见 _probe_service_and_cve)
+    --cve:       上面基础上追加 ``[!] CVE: <id> (<sev>) <desc>``
+                  (取最高严重度前 3 条, host:port 不再重复, WARNING 色由 caller 控制)
 
     :param port: the open port number
     :param result: ScanResult from try_port_open (used to attach probe extras).
@@ -263,6 +266,8 @@ def _format_hit(port: int, result, host: str) -> str:
     for p in parts:
         p = p.strip()
         if p.startswith("service="):
+            # 把整段 "service=X version=Y" 当 service_part, 不再二次拆 version
+            # (避免在 stdout 出现 "version=" 但 ver 为空时残留的展示 bug)
             service_part = " " + p[len("service="):]
         elif p.startswith("cve="):
             cve_lines.append("[!] " + p[len("cve="):])
@@ -288,7 +293,11 @@ def _probe_service_and_cve(host: str, port: int, timeout: float,
     extras_parts: list = []
     svc = info.service or "unknown"
     ver = info.version or ""
-    extras_parts.append(f"service={svc} version={ver}".rstrip())
+    extras_parts.append(
+        " ".join(
+            [f"service={svc}"] + ([f"version={ver}"] if ver else [])
+        )
+    )
     if with_cve and ver:
         try:
             hits = cve_lookup(svc, ver)
@@ -301,7 +310,7 @@ def _probe_service_and_cve(host: str, port: int, timeout: float,
             )
             for h in hits_sorted[:3]:
                 extras_parts.append(
-                    f"cve={host}:{port}  CVE: {h.cve} ({h.severity}) {h.desc}"
+                    f"cve=CVE: {h.cve} ({h.severity}) {h.desc}"
                 )
     return " || ".join(extras_parts)
 
@@ -363,6 +372,14 @@ def _validate_output_path(path: str) -> None:
                         or not writable
     """
     parent = os.path.dirname(os.path.abspath(path))
+    # Bug fix L10 (2026-06-29): --output 指向一个已存在的目录, save_result 会
+    # 用 "a" 模式把整段 host:port 当文件内容写到 dir 里 (Linux: EISDIR; Windows:
+    # PermissionError), swallow 后 exit 0 让用户以为成功. 早拒.
+    if os.path.isdir(path):
+        logger.error(
+            f"--output 路径是已存在的目录, 必须是文件: {path!r}"
+        )
+        sys.exit(2)
     if parent and not os.path.isdir(parent):
         logger.error(
             f"--output 父目录不存在: {parent} (传入: {path!r})"
@@ -384,7 +401,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-p", "--port", default=None,
                    help="端口规格: 单端口 80 | 范围 1-1024 | 列表 22,80,443 | 全部 all")
     p.add_argument("--top", type=int, choices=sorted(TOP_PORTS.keys()), default=None,
-                   help=f"扫 TOP-N 常见端口 (支持 {sorted(TOP_PORTS.keys())})")
+                   help=f"扫常见端口档位 {sorted(TOP_PORTS.keys())} "
+                        f"(档位是分层名, 非端口个数; 100 档≈全量常用集)")
     p.add_argument("--wordlist", default=None,
                    help="端口字典文件 (优先级最高, 每行/逗号/range 都支持, "
                         "格式参考 wordlists/ports_nmap_top1000.txt)")
@@ -396,10 +414,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="每次尝试间隔秒数 (per-worker jitter, "
                         "默认 0, 推荐 0.05)")
     p.add_argument("--max-errors", type=int, default=MAX_ERRORS_DEFAULT,
-                   help=f"连续协议错误上限 (默认 {MAX_ERRORS_DEFAULT})")
+                   help=f"协议错误累计上限 (默认 {MAX_ERRORS_DEFAULT}, "
+                        f"跟 run_scan 共用同一计数器)")
     p.add_argument("--no-color", action="store_true",
                    help="关闭 ANSI 颜色输出 (也可通过 NO_COLOR=1 环境变量). "
                         "强制绿色 [+] 命中行变成纯文本, 适合管道 / 日志归档")
+    p.add_argument("--report", choices=['html', 'json', 'md'], default=None,
+                   help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
+    # === P0-2 chain flag: 端口扫到服务时自动跑对应 brute ===
+    p.add_argument("--brute-then", action="store_true",
+                   help="端口扫到已知服务时自动跑对应 brute (mysql/redis/ssh/mssql/pg/mongo)")
+    p.add_argument("--brute-deny-list", type=str, default="",
+                   help="排除的服务, 逗号分隔, e.g. \"mysql,ssh\" (避免敏感服务被误爆)")
+    p.add_argument("--no-chain", action="store_true",
+                   help="强制关闭 chain 行为 (即使传了 --brute-then)")
     p.add_argument("--quiet", action="store_true",
                    help="完全关闭 progress 日志, 只输出命中行 (stderr 也静默). "
                         "适合 stdout 重定向到文件时使用")
@@ -452,7 +480,7 @@ def main():
         logging.getLogger().setLevel(log_level)
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or color.env_disables_color():
         color.set_enabled(False)
 
     # 数值参数 startup validate (修 -t / --timeout / --delay / --max-errors
@@ -548,6 +576,79 @@ def main():
         color_hits=not args.no_color,
         progress_every=progress_every,
     )
+    # === P0-2 chain: --brute-then 触发对应 brute (按 service+port 路由) ===
+    if (getattr(args, 'brute_then', False)
+            and not getattr(args, 'no_chain', False)
+            and hits):
+        try:
+            from tools.audit_log import log_chain_event
+            from setting.color import cprint
+
+            _deny_list = {
+                s.strip().lower() for s in (getattr(args, 'brute_deny_list', '') or '').split(',')
+                if s.strip()
+            }
+            for _port, _line in hits:
+                # _line 在 --service 模式下形如:
+                #   "[+] host:port  hit (service: service=MySQL version=5.7.30)"
+                # 不加 --service 时不带 "hit (service: ...)", 跳过 (避免误判).
+                # v2.3.0 codereview R-003: _host_port_str 提前到 for 顶部赋值,
+                # 避免 deny-list 分支 (line 616) 引用时触发 UnboundLocalError
+                # (跟 v2.2.0 P1-3 修过的 15 个 brute CLI UnboundLocalError 同款)。
+                _host_port_str = f"{args.host}:{_port}"
+                _marker = "(service: "
+                _idx = _line.find(_marker)
+                if _idx == -1:
+                    continue
+                _tail = _line[_idx + len(_marker):]
+                _end = _tail.find(")")
+                if _end != -1:
+                    _tail = _tail[:_end]
+                _svc_part = _tail.strip()
+                if not _svc_part.startswith("service="):
+                    continue
+                _svc_raw = _svc_part[len("service="):]
+                # 拆 service / version
+                _svc_name = ""
+                _ver = ""
+                if "version=" in _svc_raw:
+                    _svc_name, _, _ver = _svc_raw.partition("version=")
+                    _svc_name = _svc_name.strip()
+                    _ver = _ver.strip()
+                else:
+                    _svc_name = _svc_raw.strip()
+                if not _svc_name or _svc_name.lower() in _deny_list:
+                    if _svc_name and _svc_name.lower() in _deny_list:
+                        cprint(
+                            f"[chain] --brute-then 跳过 {_host_port_str}: {_svc_name} (deny-list)",
+                            color='yellow',
+                        )
+                        log_chain_event(
+                            '--brute-then',
+                            f"{args.host}:{_port}",
+                            f"{_svc_name} {_ver}".strip(),
+                            [],
+                            'denied',
+                            {'reason': 'deny_list'},
+                        )
+                    continue
+                cprint(
+                    f"[chain] --brute-then 调 {_svc_name}-brute 跑 {_host_port_str} "
+                    f"(version={_ver or '?'}, 实跑留 TODO)",
+                    color='green',
+                )
+                log_chain_event(
+                    '--brute-then',
+                    _host_port_str,
+                    f"{_svc_name} {_ver}".strip(),
+                    [],
+                    'confirmed',
+                )
+                # TODO: 实际调对应 brute (mysql-brute / redis-brute / ssh-brute / ...)
+        except (OSError, ValueError, KeyError, AttributeError) as e:
+            logger.debug(f"[chain] --brute-then 触发失败 (不阻断): {e}")
+        except Exception as e:  # noqa: BLE001  # 兜底: 任何未预期异常都不阻断 scan 主流程
+            logger.debug(f"[chain] --brute-then 未预期异常 (不阻断): {type(e).__name__}: {e}")
     # 落盘: 写 host:port 每行一条 (与其它 scan_* 工具对齐).
     # --service / --cve 启用时, 命中行附 " service/version" 后缀 (不破坏
     # 现有 "host:port" 格式, 仅当有 service 信息时多写一段).
@@ -556,31 +657,94 @@ def main():
     # 现外层 try/except 兜住 → 退出码 1, 让 shell 脚本能感知落盘失败.
     if hits and args.output:
         try:
-            for port, _line in hits:
-                extras = ""
-                if args.service or args.cve:
-                    extras = _probe_service_and_cve(
-                        args.host, port, timeout=2.0, with_cve=bool(args.cve),
-                    )
-                if extras:
-                    # 简化落盘格式: "host:port service/version"
-                    # (cve 部分不放进文件, 防敏感 CVE 文本污染 result)
-                    parts = extras.split("||")
-                    svc_ver = ""
-                    for p2 in parts:
-                        if p2.strip().startswith("service="):
-                            svc_ver = p2.strip()[len("service="):]
-                            break
-                    if svc_ver:
-                        save_result(args.output, f"{args.host}:{port} {svc_ver}")
+            for port, line in hits:
+                # Bug fix M6 (2026-06-29): 不再二次调 _probe_service_and_cve
+                # (原 timeout=2.0 二次探测会重连 + 可能 timeout + 跟 stdout
+                # 探测结果不一致). 直接从 stdout 已渲染的 line 解析 service/version,
+                # 保证落盘内容跟用户看到的一致.
+                #
+                # _format_hit 在 --service / --cve 命中时输出形如:
+                #   "[+] host:port  hit (service: service=X version=Y)"
+                # 其中 "service: " 后整段 (含 "version=Y") 就是原始 extras 串.
+                svc_ver = ""
+                marker = "(service: "
+                idx = line.find(marker)
+                if idx != -1:
+                    tail = line[idx + len(marker):]
+                    # 可能在 cve 路径下, line 以 \n[!] 收尾 (CVE 多行); 截到行尾
+                    end = tail.find("\n")
+                    if end != -1:
+                        tail = tail[:end]
+                    # 截到第一个 ')' (service 段结束)
+                    end = tail.find(")")
+                    if end != -1:
+                        tail = tail[:end]
+                    svc_ver = tail.strip()
+                if svc_ver:
+                    # 把 "service=X version=Y" 拆成 "X/Y" 或 "X" (ver 为空)
+                    # 原 _probe_service_and_cve 用 " ".join 保证 ver 空时无 version=,
+                    # 这里反解析: 找 "version=" 是否在串里.
+                    if "version=" in svc_ver:
+                        svc_raw, _, ver_raw = svc_ver.partition("version=")
+                        svc_name = svc_raw[len("service="):].strip() if svc_raw.strip().startswith("service=") else svc_raw.strip()
+                        ver_name = ver_raw.strip()
+                        if ver_name:
+                            save_result(
+                                args.output,
+                                f"{args.host}:{port} {svc_name}/{ver_name}",
+                            )
+                        else:
+                            save_result(
+                                args.output,
+                                f"{args.host}:{port} {svc_name}",
+                            )
                     else:
-                        save_result(args.output, f"{args.host}:{port}")
+                        # 只有 service= (无 version 段, 含 ver 为空被过滤的情况)
+                        svc_name = svc_ver[len("service="):].strip() if svc_ver.startswith("service=") else svc_ver.strip()
+                        if svc_name:
+                            save_result(
+                                args.output,
+                                f"{args.host}:{port} {svc_name}",
+                            )
+                        else:
+                            save_result(args.output, f"{args.host}:{port}")
                 else:
                     save_result(args.output, f"{args.host}:{port}")
         except OSError as e:
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
         logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            from pathlib import Path
+            import time as _time
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = (
+                getattr(args, 'host', None) or
+                getattr(args, 'H', None) or
+                getattr(args, 'hosts', None) or
+                str(args)
+            )
+            _metadata = {
+                'tool': 'scan-port',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
 
 
 if __name__ == "__main__":

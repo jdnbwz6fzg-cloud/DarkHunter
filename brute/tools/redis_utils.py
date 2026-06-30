@@ -157,7 +157,8 @@ def try_redis_login(host, port, password, timeout=3, delay=0, username=None,
                             no_split=no_split):
             # 与 try_mysql_login 对齐 — SUCCESS 时在 error_msg 里放命中消息(masked)
             # 让 run_brute 统一打日志,scan_single 不再重复格式化
-            msg = f"[+] {host}:{port} 存在弱口令!密码: {mask_credential(password)}"
+            # v3.0 codereview B-006: 补 `用户名: anonymous | 密码: ***` 标准模板 (默认走 default user, redis 6+ 走 ACL 时 user 是 args.username)
+            msg = f"[+] {host}:{port} 存在弱口令! 用户名: {username or 'default'} | 密码: {mask_credential(password)}"
             return LoginResult(status=LoginStatus.SUCCESS, password=password, error_msg=msg)
     except RedisAuthError:
         return LoginResult(status=LoginStatus.DENIED, password=password)

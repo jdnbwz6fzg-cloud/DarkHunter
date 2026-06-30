@@ -1,0 +1,59 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Pytest-#18 fix: 最小权限
+permissions:
+  contents: read
+
+jobs:
+  ruff:
+    name: ruff (py3.12)
+    runs-on: ubuntu-latest
+    steps:
+      # Pytest-#18 fix: SHA pin
+      - uses: actions/checkout@b4ff670eaefe6cc6c9e9a4c34d2e9aef6e7a8e44  # v4.1.7
+      - name: Set up Python
+        uses: actions/setup-python@82fc7e1a96217c479db3d9f59c007782c14f67c5  # v5.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        shell: bash  # Pytest-#8 fix: 显式 bash + set -euo pipefail
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install ruff
+
+      # Pytest-#5 fix: 删 pylint + || true, 换 ruff
+      # Pytest-#11 fix: ruff select E/F/W/UP/B/SIM, ignore E501 (行长)
+      - name: Ruff check
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruff check --select E,F,W,UP,B,SIM --ignore E501 --no-fix .
+
+      - name: Ruff format check
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruff format --check .
+
+      # Pytest-#5 fix: 自定义规则 — 禁 except: pass (全局约束 §7 落地)
+      - name: Forbidden empty except check
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 项目特例: 项目允许 except Exception as e: logger.debug(...) 兜底,
+          # 但裸 except: / except Exception: pass 是禁止的.
+          # v2.3.1 教训: 这种 silence 的 swallow 会藏 BUG, codereview 必须有 CI gate.
+          if grep -rnE '^\s*except\s*(Exception\s*)?:\s*pass' --include='*.py' . ; then
+            echo "ERROR: 禁止空的 'except ...: pass' (全局约束 §7 + 本项目特例 §1.3)"
+            exit 1
+          fi
+          echo "OK: 无 except: pass 命中"

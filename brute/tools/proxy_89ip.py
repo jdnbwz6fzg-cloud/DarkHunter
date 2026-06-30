@@ -57,16 +57,23 @@ def _check_proxy_alive(proxy_url: str, timeout: int = ALIVE_CHECK_TIMEOUT) -> bo
             retries=urllib3.Retry(total=0, redirect=0),
         )
         try:
-            resp = http.request("GET", ALIVE_CHECK_URL, timeout=timeout)
+            # v2.3.0 codereview B-011: 变量名/常量名 + docstring 都承诺 HEAD,
+            # 实际代码走 GET,浪费 30 bytes/proxy × N。改 HEAD,部分代理可能过滤 HEAD
+            # (返 405/501),捕获 HTTPError 自动降级到 GET 一次再判。
+            try:
+                resp = http.request("HEAD", ALIVE_CHECK_URL, timeout=timeout)
+            except HTTPError:
+                resp = http.request("GET", ALIVE_CHECK_URL, timeout=timeout)
             return 200 <= resp.status < 400
         except HTTPError:
             return False
         finally:
             try:
                 http.clear()
-            except Exception:
-                pass
-    except Exception:
+            except Exception as e:
+                logger.debug(f"urllib3 ProxyManager.clear() failed (pool likely released): {type(e).__name__}: {e}")
+    except Exception as e:
+        logger.debug(f"proxy alive check failed: {type(e).__name__}: {e}")
         return False
 
 
@@ -100,8 +107,8 @@ def fetch_proxies(num: int = 10, *, address: str = "", port: str = "",
     finally:
         try:
             http.clear()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"urllib3 PoolManager.clear() failed (pool likely released): {type(e).__name__}: {e}")
 
     # 89ip 返回 HTML 片段: 头部广告 div + 中间 ip:port 行 (用 <br> 或换行分隔) + 尾部广告语
     # 实测 2026/6: 整段是单行, 条目间用 <br> 分隔; 偶尔换行符变 <br />

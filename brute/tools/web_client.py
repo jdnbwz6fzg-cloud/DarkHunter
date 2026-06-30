@@ -198,6 +198,11 @@ def web_request(
     """
     # 组装最终 headers (UA 由 caller 在传入前 merge)
     req_headers = dict(headers) if headers else {}
+    # UA 兜底 — 防止 caller 忘传 UA 时 urllib3 默认值
+    # ``python-urllib/2.x.x`` 被现代 WAF/CDN 反爬直接拒绝 (症状同 python-requests UA)。
+    # 与 try_web_login / web_autodetect 共享 FALLBACK_UA 单一来源 (约束 §3.2 优先复用)。
+    from .web_utils import FALLBACK_UA
+    req_headers.setdefault("User-Agent", FALLBACK_UA)
     # 默认 Accept (部分 Web 服务靠它识别浏览器)
     req_headers.setdefault("Accept", "*/*")
 

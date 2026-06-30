@@ -64,7 +64,7 @@ from pathlib import Path
 from recon.common import run_scan
 from setting import color
 from tools.address_tool import parse
-from tools.ip2domain_scanner import try_ip2domain
+from tools.ip2domain_scanner import VALID_SOURCES, try_ip2domain
 from tools.result_writer import save_result
 
 logger = logging.getLogger(__name__)
@@ -103,8 +103,11 @@ def _resolve_targets(args) -> list[str]:
     - -H: 单 IP / CIDR / 范围 / 逗号分隔 (走 address_tool.parse)
     - -F: 文本文件, 每行一个 IP/CIDR/范围 (空行 / # 开头 跳过)
     - 至少二选一
+
+    :return: 去重后的 IP 列表
     """
     targets: list[str] = []
+    skipped_lines: int = 0  # R-022: 跳过行计数 (空行 / # / 解析失败)
     if args.host:
         try:
             targets.extend(parse(args.host))
@@ -119,11 +122,16 @@ def _resolve_targets(args) -> list[str]:
         for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
+                skipped_lines += 1  # R-022: 空行 / 注释行计入跳过
                 continue
             try:
                 targets.extend(parse(line))
             except ValueError as e:
                 logger.warning(f"跳过无法解析的行: {line!r} ({e})")
+                skipped_lines += 1  # R-022: 解析失败行计入跳过
+    # R-022: summary 报告跳过行 (修复 "跳过行无 summary" 问题)
+    if args.file and skipped_lines > 0:
+        logger.info(f"[-] 输入文件: {skipped_lines} 行跳过 (空行 / # 注释 / 解析失败)")
     if not targets:
         logger.error("至少需要 -H 或 -F 之一提供 IP 输入")
         sys.exit(2)
@@ -134,6 +142,9 @@ def _resolve_targets(args) -> list[str]:
         if t not in seen:
             seen.add(t)
             unique.append(t)
+    # R-022: 解析后去重也报告 (用户可能输入了重复 IP, 给个提示)
+    if len(targets) != len(unique):
+        logger.info(f"[-] 去重: {len(targets)} → {len(unique)} (剔除 {len(targets) - len(unique)} 重复)")
     return unique
 
 
@@ -227,9 +238,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="目标 IP / CIDR / 范围 / 逗号列表 "
                         "(例: 8.8.8.8 / 192.168.88.0/24 / "
                         "10.0.0.1-10.0.0.50 / 8.8.8.8,1.1.1.1)")
-    p.add_argument("-F", "--file", default=None,
+    p.add_argument("-F", "--file", default=None, type=os.path.expanduser,
                    help="IP 列表文件 (每行一个 IP/CIDR/范围, "
-                        "空行和 # 开头跳过)")
+                        "空行和 # 开头跳过, 支持 ~ 展开)")
     p.add_argument("-c", "--crt", action="store_true",
                    help="[兼容 flag] 启用 crt.sh 证书透明度日志 "
                         "(等价于 --source 追加 crt; 需外网)")
@@ -251,13 +262,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="每次尝试间隔秒数 (per-worker jitter, "
                         "默认 0, 启用 -c 时建议 0.3 规避 rate limit)")
     p.add_argument("--max-errors", type=int, default=MAX_ERRORS_DEFAULT,
-                   help=f"连续协议错误上限 (默认 {MAX_ERRORS_DEFAULT})")
-    p.add_argument("--output",
+                   help=f"协议错误累计上限 (默认 {MAX_ERRORS_DEFAULT}, "
+                        f"跟 run_scan 共用同一计数器)")
+    p.add_argument("--output", type=os.path.expanduser,
                    help="保存命中结果到文件 (权限 0600, "
-                        "格式: ip -> domains)")
+                        "格式: ip -> domains, 支持 ~ 展开)")
     p.add_argument("--no-color", action="store_true",
                    help="关闭 ANSI 颜色输出 (也可通过 NO_COLOR=1 环境变量). "
                         "强制绿色 [+] 命中行变成纯文本, 适合管道 / 日志归档")
+    p.add_argument("--report", choices=['html', 'json', 'md'], default=None,
+                   help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
     p.add_argument("--quiet", action="store_true",
                    help="完全关闭 progress 日志, 只输出命中行 (stderr 也静默). "
                         "适合 stdout 重定向到文件时使用")
@@ -284,7 +298,7 @@ def main():
     _ensure_stderr_handler()
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or color.env_disables_color():
         color.set_enabled(False)
 
     # 数值参数 startup validate (修 Bug A/B/C/E, 见 _validate_runtime_args
@@ -316,11 +330,26 @@ def main():
     ips = _resolve_targets(args)
 
     # 解析 --source (逗号分隔) + 兼容 -c/--crt (自动追加 crt)
-    sources: tuple = tuple(
-        s.strip() for s in (args.source or "").split(",") if s.strip()
+    # 大小写不敏感 (PTR -> ptr, SHODAN -> shodan) 修 Bug L13: 旧实现严格
+    # 区分大小写, "PTR" 不在 sources 元组里直接 0 hits. 这里先 lower() 再校验.
+    raw_sources: tuple = tuple(
+        s.strip().lower() for s in (args.source or "").split(",") if s.strip()
     )
-    if args.crt and "crt" not in sources:
-        sources = sources + ("crt",)
+    if args.crt and "crt" not in raw_sources:
+        raw_sources = raw_sources + ("crt",)
+    # 修 Bug M10 / L14: --source 没在校验, 拼错 ("shodamn") / 大小写错
+    # ("PTR" 旧版) / 全空 / 全逗号 (",,,") 都静默 0 hits. 现在按 VALID_SOURCES
+    # (从 ip2domain_scanner 导入, 单一来源真相) 白名单校验, 错就 fail-fast
+    # exit 2, 不浪费一次扫描.
+    unknown: tuple = tuple(s for s in raw_sources if s not in VALID_SOURCES)
+    if unknown or not raw_sources:
+        bad = ",".join(unknown) if unknown else "(empty)"
+        logger.error(
+            f"--source 包含未知 / 空值: {bad}; "
+            f"可选: {','.join(VALID_SOURCES)}"
+        )
+        sys.exit(2)
+    sources: tuple = raw_sources
     logger.info(
         f"using sources: {','.join(sources) if sources else '(empty)'}"
     )
@@ -353,7 +382,7 @@ def main():
     hits = run_scan(
         ips,
         probe,
-        scan_name=f"{len(ips)} IPs (crt={args.crt})",
+        scan_name=f"{len(ips)} IPs (sources={','.join(sources)})",
         threads=args.threads,
         timeout=args.timeout,
         delay=args.delay,
@@ -374,6 +403,48 @@ def main():
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
         logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            from pathlib import Path
+            import time as _time
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = (
+                getattr(args, 'host', None) or
+                getattr(args, 'H', None) or
+                getattr(args, 'hosts', None) or
+                str(args)
+            )
+            _metadata = {
+                'tool': 'scan-ip2domain',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
+
+    # 修 Bug M12: 当全部目标都 UNREACHABLE (rate-limited / no PTR / 代理挂),
+    # hits 为空且默认 log level WARNING 会把 "scan complete" 进度日志都静
+    # 默, 用户看到 exit 0 却不知道发生了什么. 在末尾显式打 warning, 不计入
+    # error_count (error_count 语义在 run_scan 内部管, 这里只发日志), 退出
+    # 码 0 保持 — 0 hits 不是落盘失败, 是 "跑完了只是没中".
+    if not hits:
+        logger.warning(
+            "0 hits; all targets may be UNREACHABLE "
+            "(rate-limited / no PTR / proxy down)"
+        )
 
 
 if __name__ == "__main__":

@@ -44,6 +44,8 @@ from urllib3.exceptions import (
 )
 from urllib3.util.retry import Retry
 
+from tools.result_writer import mask_credential
+
 from .login_result import LoginResult, LoginStatus
 from .vcode_solver import solve as vcode_solve
 from .web_client import MAX_BODY_BYTES, _classify_http_exception, _decode_body, _is_network_error, web_request
@@ -57,7 +59,18 @@ __all__ = [
     "load_ua_pool",
     "validate_proxy",
     "DEFAULT_UA_POOL",
+    "FALLBACK_UA",
 ]
+
+# 探测/兜底 UA (web_request / try_web_login / web_autodetect 三处统一)
+# 选 DEFAULT_UA_POOL 第 1 条作为兜底,避免 urllib3 默认值
+# ``python-urllib/2.x.x`` 被现代 WAF/CDN/反爬直接拒绝(症状同 python-requests UA)
+# 单一来源常量,三处共享,不重复字面量 (跟约束 §3.2 优先复用 一致)
+FALLBACK_UA: str = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
 
 # === 内置 fallback UA 池(~20 条主流浏览器)===
 # 文件缺失 / None 时使用。覆盖 Chrome/Firefox/Safari/Edge Win/Mac/Linux/iOS/Android
@@ -179,10 +192,15 @@ def _judge(
     if 500 <= status < 600:
         return LoginResult(status=LoginStatus.ERROR, password=password,
                            error_msg=f"HTTP {status} 服务端故障")
+    # H4 修复:30x 命中判定 — web_brute.validate_args 已隐式 no_follow_redirect=True,
+    # 让 urllib3 不自动跟 30x,此分支才能拿到 302 状态码。
+    # 默认 follow_redirects=True 时 urllib3 已跟到 200,会直接进 success_status 分支。
     if not follow_redirects and 300 <= status < 400:
         loc = resp_headers.get("Location", "") or resp_headers.get("location", "")
         if success_redirect and not any(x in loc for x in success_redirect_excludes):
-            msg = f"[+] {host}:{port} 命中(user={user},302→{loc})"
+            # v3.0 codereview B-005: 30x 命中判定统一走 SUCCESS msg 模板
+            # (用户名: {user} | 密码: {mask_credential(password)}), 便于 brute_runner._PASSWORD_MSG_PATTERNS 兜底匹配
+            msg = f"[+] {host}:{port} 存在弱口令! 用户名: {user} | 密码: {mask_credential(password)} | 302→{loc}"
             return LoginResult(status=LoginStatus.SUCCESS, password=password, error_msg=msg)
         return LoginResult(status=LoginStatus.DENIED, password=password,
                            error_msg=f"HTTP {status} Location={loc}")
@@ -193,7 +211,9 @@ def _judge(
         if fail_string is not None and fail_string in body_text:
             return LoginResult(status=LoginStatus.DENIED, password=password,
                                error_msg=f"HTTP 200 含 fail_string(防 false-positive)")
-        msg = f"[+] {host}:{port} 存在弱口令! 用户名: {user} | 密码: {password}"
+        # H3 修复:SUCCESS error_msg 走 mask_credential 遮蔽密码(对齐 redis_utils.py:160 / web_brute.py:835)
+        # 全局约束 §6.1 (日志规范 — 不记录敏感信息) + 本项目规范 §2.4 (mask_credential 统一遮蔽)
+        msg = f"[+] {host}:{port} 存在弱口令! 用户名: {user} | 密码: {mask_credential(password)}"
         return LoginResult(status=LoginStatus.SUCCESS, password=password, error_msg=msg)
     return LoginResult(status=LoginStatus.DENIED, password=password,
                        error_msg=f"HTTP {status} 不命中")
@@ -481,8 +501,10 @@ def try_web_login(
     # === 构造 URL + body + headers ===
     url = f"{scheme}://{host}:{port}{path}"
     headers: dict[str, str] = {}
-    if ua:
-        headers["User-Agent"] = ua
+    # UA 兜底 — 防止上层传 ua=None 时 urllib3 默认值
+    # ``python-urllib/2.x.x`` 被现代 WAF/CDN 反爬直接拒绝 (症状同 python-requests UA)。
+    # 三处统一走 FALLBACK_UA 单一来源 (web_request / try_web_login / web_autodetect)。
+    headers["User-Agent"] = ua if ua else FALLBACK_UA
     if extra_headers:
         headers.update(extra_headers)
 

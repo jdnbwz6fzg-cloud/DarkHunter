@@ -38,12 +38,14 @@ For authorized testing only — unauthorized scanning is illegal.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import os
 import sys
 from typing import List, Optional
 
 from recon.common import run_scan
+from recon.tools.fingerprint_scanner import _sanitize_for_print  # GBK 终端打印安全 (L17)
 from setting import color
 from tools.cve_match import lookup as cve_lookup
 from tools.result_writer import save_result
@@ -137,12 +139,44 @@ def _resolve_targets(args) -> List[str]:
 
 
 def _split_target(target: str, default_port: int = 80) -> tuple:
-    """Split "host:port" -> (host, port). host:port 缺省时 port=default_port.
+    """Split "host[:port]" -> (host, port). host:port 缺省时 port=default_port.
 
-    :param target: 形如 ``"192.168.88.66:8080"`` 或 ``"example.com"``
-    :param default_port: 无 :port 时使用的默认
+    IPv6 支持:
+      - 方括号形式 ``"[2001:db8::1]"`` 或 ``"[2001:db8::1]:8080"`` — 剥括号再按
+        末尾 ``:port`` 解析.
+      - 裸 IPv6 ``"2001:db8::1"`` (多冒号, 整体可被 ``ipaddress.ip_address`` 解析)
+        — 整段当 host, port=default_port.
+      - 单冒号 ``"host:port"`` (IPv4 / 域名) — 右侧 rpartition 出 port.
+
+    :param target: 形如 ``"192.168.88.66:8080"`` / ``"example.com"`` /
+                   ``"[2001:db8::1]:443"`` / ``"2001:db8::1"``.
+    :param default_port: 无 :port 时使用的默认.
     :return: (host, port) tuple. port 解析失败时 fallback default.
     """
+    if not target:
+        return target, default_port
+    # 1) 方括号 IPv6: [host] 或 [host]:port
+    if target.startswith("["):
+        # 找右括号, 后可跟 ":port"
+        end = target.find("]")
+        if end == -1:
+            return target, default_port  # 畸形, 兜底整串当 host
+        host = target[1:end]
+        rest = target[end + 1:]
+        if rest.startswith(":"):
+            try:
+                return host, int(rest[1:])
+            except ValueError:
+                return host, default_port
+        return host, default_port
+    # 2) 看是不是裸 IPv6 (多冒号): 让 ipaddress 解析; 真 IPv6 → 整段当 host
+    if target.count(":") >= 2:
+        try:
+            ipaddress.ip_address(target)
+            return target, default_port
+        except ValueError:
+            pass  # 不是合法 IP, 走通用 host:port 路径
+    # 3) 通用 host:port (IPv4 / 域名)
     if ":" in target:
         host, _, port_str = target.rpartition(":")
         try:
@@ -183,7 +217,10 @@ def _format_cve_lines(host: str, port: int, service: str, version: str) -> List[
         hits, key=lambda m: severity_rank.get(m.severity, 0), reverse=True,
     )
     for h in hits_sorted[:3]:
-        lines.append(f"[!] {host}:{port}  CVE: {h.cve} ({h.severity}) {h.desc}")
+        # GBK 终端兜底: cve desc 可能含中文/符号/版本字符串, 跟普通 [!]
+        # 命中行同样需要 sanitize (跟 _format_hit / Scanner FOUND detail 对齐).
+        line = f"[!] {host}:{port}  CVE: {h.cve} ({h.severity}) {h.desc}"
+        lines.append(_sanitize_for_print(line))
     return lines
 
 
@@ -201,8 +238,8 @@ def _validate_runtime_args(args) -> None:
     if args.max_errors < 1:
         logger.error(f"--max-errors 必须 >= 1 (传入: {args.max_errors})")
         sys.exit(2)
-    if args.port is not None and not (0 <= args.port <= 65535):
-        logger.error(f"--port 非法: {args.port} (必须 0=auto 或 1-65535)")
+    if args.port is not None and not (1 <= args.port <= 65535):
+        logger.error(f"--port 非法: {args.port} (必须 1-65535, 不支持 0=auto)")
         sys.exit(2)
 
 
@@ -220,13 +257,20 @@ def _validate_output_path(path: str) -> None:
 def _parse_service_version_from_detail(detail: str) -> tuple:
     """从 ScanResult.detail 解析出 (service, version).
 
-    :param detail: 形如 ``"CMS: RuoYi version: 4.7.4"`` / ``"CMS: WordPress"``.
+    :param detail: 形如 ``"CMS: RuoYi version: 4.7.4"`` / ``"CMS: WordPress"`` /
+                   或者 format_hit() 输出的整条 ``"[+] host:port  hit (CMS: ...)"`` (auto-pivot 路径).
     :return: (service_name, version_str). 任一缺失时返空字符串.
     """
     if not detail:
         return ("", "")
-    # 形如 "CMS: RuoYi version: 4.7.4" / "CMS: WordPress version: 6.2" / "CMS: SpringBoot"
     txt = detail
+    # v2.3.0 codereview R-002: 容错 -- auto-pivot 路径传入的是 format_hit() 整行
+    # (e.g. "[+] 192.168.88.66:80  hit (CMS: RuoYi version: 4.7.4)"),需要先剥
+    # "[+] host:port  hit (" 前缀和 ")" 后缀,提取真正的 detail 段。
+    if txt.startswith("[+]") and " hit (" in txt and txt.endswith(")"):
+        _open = txt.index(" hit (") + len(" hit (")
+        txt = txt[_open:-1]
+    # 形如 "CMS: RuoYi version: 4.7.4" / "CMS: WordPress version: 6.2" / "CMS: SpringBoot"
     if txt.startswith("CMS: "):
         txt = txt[len("CMS: "):]
     # 拆 version
@@ -244,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-H", "--host", default=None,
                    help="目标主机 (IP / 域名 / CIDR / 范围)")
     p.add_argument("--port", type=int, default=80,
-                   help="目标端口 (默认 80, --host-file 内 host:port 优先)")
+                   help="目标端口 (默认 80, 取值 1-65535, --host-file 内 host:port 优先)")
     p.add_argument("--scheme", choices=["http", "https"], default="http",
                    help="URL scheme (默认 http)")
     p.add_argument("-F", "--host-file", default=None,
@@ -267,6 +311,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="保存命中到文件 (权限 0600, 格式: host:port CMS: framework version: X)")
     p.add_argument("--no-color", action="store_true",
                    help="关闭 ANSI 颜色输出 (NO_COLOR=1 环境变量也生效)")
+    p.add_argument("--report", choices=['html', 'json', 'md'], default=None,
+                   help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
+    # === P0-2 chain flag: 识别到 CMS 后自动跑默认凭据 (默认 dry_run) ===
+    p.add_argument("--auto-pivot", action="store_true",
+                   help="识别到 CMS 后自动跑默认凭据爆破 (默认 dry_run, 需 --pivot-confirm 才真打)")
+    p.add_argument("--pivot-confirm", action="store_true",
+                   help="配合 --auto-pivot, TTY 下显式确认后实际执行爆破 (非 dry_run)")
+    p.add_argument("--max-pivot-targets", type=int, default=10,
+                   help="自动爆破目标上限 (防误爆整个网段, 默认 10)")
+    p.add_argument("--no-chain", action="store_true",
+                   help="强制关闭 chain 行为 (即使传了 --auto-pivot / --pivot-confirm)")
     p.add_argument("--quiet", action="store_true",
                    help="完全静音所有 logger (连 ERROR 都不打)")
     p.add_argument("-v", "--verbose", action="store_true",
@@ -291,7 +346,7 @@ def main():
     _ensure_stderr_handler()
 
     # 颜色开关
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or color.env_disables_color():
         color.set_enabled(False)
 
     # 数值参数 startup validate (跟 scan-port 对齐)
@@ -367,6 +422,83 @@ def main():
         progress_every=progress_every,
     )
 
+    # === P0-2 chain: --auto-pivot 触发默认凭据爆破 (默认 dry_run) ===
+    if (getattr(args, 'auto_pivot', False)
+            and not getattr(args, 'no_chain', False)
+            and hits):
+        try:
+            from recon.tools.pivot_table import apply_default_creds
+            from tools.audit_log import log_chain_event
+            from setting.color import cprint
+            import sys
+
+            for _target, _line in hits:
+                # 解析命中行 -> (service, version)
+                _svc, _ver = _parse_service_version_from_detail(_line)
+                # _line 形如 "[+] host:port  hit (CMS: RuoYi version: 4.7.4)"
+                # _parse_service_version_from_detail 需要的就是 detail 段, 但
+                # 这里 _line 整段传入也能从内部 "CMS: ..." 头解析 (见函数实现).
+                if not _svc:
+                    continue
+                _matched = f"{_svc} {_ver}".strip()
+                _creds = apply_default_creds(_svc, _ver or None)
+                if not _creds:
+                    # 该 CMS 不在 pivot_table 或 凭据全空 user (e.g. MongoDB P0-1 unauth)
+                    continue
+                # 截断 (防误爆整个网段)
+                _max_tgt = max(1, getattr(args, 'max_pivot_targets', 10))
+                _creds_used = _creds[:_max_tgt]
+                # dry_run 分支 (默认)
+                if not getattr(args, 'pivot_confirm', False):
+                    cprint(
+                        f"[chain] --auto-pivot dry_run: 将对 {_target} ({_matched}) 尝试 "
+                        f"{len(_creds_used)} 条凭据 (实际爆破需 --pivot-confirm)",
+                        color='yellow',
+                    )
+                    log_chain_event(
+                        '--auto-pivot', _target, _matched,
+                        _creds_used, 'dry_run',
+                    )
+                    continue
+                # confirm 分支: 非 TTY 自动拒绝
+                if not sys.stdin.isatty():
+                    cprint(
+                        f"[chain] --pivot-confirm 需要 TTY 环境, 非 TTY 自动拒绝 ({_target})",
+                        color='red',
+                    )
+                    log_chain_event(
+                        '--auto-pivot', _target, _matched,
+                        _creds_used, 'denied',
+                        {'reason': 'non-tty'},
+                    )
+                    continue
+                try:
+                    _ans = input(
+                        f"确认对 {_target} ({_matched}) 跑 {len(_creds_used)} 条凭据爆破? (yes/no): "
+                    )
+                except (EOFError, KeyboardInterrupt):
+                    _ans = 'no'
+                if _ans.strip().lower() == 'yes':
+                    cprint(
+                        f"[chain] --auto-pivot 确认执行, 调 {len(_creds_used)} 凭据 (实跑留 TODO): {_target}",
+                        color='green',
+                    )
+                    log_chain_event(
+                        '--auto-pivot', _target, _matched,
+                        _creds_used, 'confirmed',
+                    )
+                    # TODO: 实际调 web-brute (主 Agent 整合时实现)
+                else:
+                    cprint(f"[chain] 用户拒绝, 跳过爆破 ({_target})", color='yellow')
+                    log_chain_event(
+                        '--auto-pivot', _target, _matched,
+                        _creds_used, 'denied',
+                        {'reason': 'user_no'},
+                    )
+        except Exception as e:
+            # chain 失败不阻断主流程 (跟 --report 一致)
+            logger.debug(f"[chain] --auto-pivot 触发失败 (不阻断): {e}")
+
     # 落盘 (若指定, 失败 exit 1)
     if hits and args.output:
         try:
@@ -376,6 +508,37 @@ def main():
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
         logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            from pathlib import Path
+            import time as _time
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = (
+                getattr(args, 'host', None) or
+                getattr(args, 'H', None) or
+                getattr(args, 'hosts', None) or
+                str(args)
+            )
+            _metadata = {
+                'tool': 'scan-fingerprint',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
 
 
 if __name__ == "__main__":

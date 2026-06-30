@@ -1,0 +1,46 @@
+# DarkHunter / wordlists/crypto_js_libs.txt
+# 前端加密库特征字典 (v1.2.0 web-vuln-scan / crypto_utils.py)
+# 单列, 每条对应一类加密库 — 在 HTML/JS 源码中正则匹配
+# 走 tools.dict_loader.load_payload_list
+
+# CryptoJS (最常见 — CryptoJS.AES.encrypt / CryptoJS.MD5 / CryptoJS.SHA256)
+CryptoJS.AES.encrypt(
+CryptoJS.DES.encrypt(
+CryptoJS.RC4.encrypt(
+CryptoJS.MD5(
+CryptoJS.SHA1(
+CryptoJS.SHA256(
+CryptoJS.HmacSHA256(
+CryptoJS.lib.WordArray.random(
+
+# jsencrypt / JSEncrypt (RSA 前端加密 — 公钥加密, 私钥在后端)
+new JSEncrypt(
+JSEncrypt.prototype.encrypt
+RSA.encrypt(
+
+# Forge (Node.js + 浏览器通用, RSA/AES/TLS)
+forge.pki.rsa.encrypt(
+forge.cipher.createCipher(
+forge.md.algorithm.create(
+
+# Web Crypto API (浏览器原生 — 2020+ 越来越多)
+window.crypto.subtle.encrypt(
+crypto.subtle.encrypt(
+crypto.subtle.sign(
+crypto.subtle.verify(
+
+# SJCL (Stanford JavaScript Crypto Library)
+sjcl.encrypt(
+sjcl.decrypt(
+sjcl.hash.sha256(
+
+# JSEncrypt 与 RSA.js 组合 (国内 OA / 通用业务系统)
+RSAUtils.encryptedString(
+rsa.encrypt(
+hex_sha1(
+hex_md5(
+
+# SM2/SM3/SM4 国密 (政务 / 金融场景)
+sm2.doEncrypt(
+sm3.hash(
+sm4.encrypt(

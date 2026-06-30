@@ -61,6 +61,16 @@ def save_result(filepath, content):
 
     POSIX:  os.open(..., 0o600) 生效
     WinNT: os.open 的 mode 被忽略,改用 icacls 收紧 ACL 为仅当前用户
+
+    落盘失败时先 logger.error 记录, 再 ``raise`` 抛出原始异常(不吞异常):
+    各 scan_*/brute_* 调用方统一用 ``try: save_result(...) except OSError:
+    sys.exit(1)`` 兜底, 据此返回 "1=落盘失败" 退出码。早期版本在此处吞掉
+    FileNotFoundError/PermissionError 不重抛, 导致外层 except 永远接不到、
+    用户拿到命中却静默 exit 0(2026-06-29 codereview H1/X1 修)。
+
+    :param filepath: 目标文件路径
+    :param content: 要追加写入的一行内容(自动补换行)
+    :raises OSError: 落盘失败时(记录日志后)抛出, 由调用方决定退出码
     """
     try:
         # 首次创建时强制 0600(POSIX);Windows 忽略此参数,下方补 ACL 收紧
@@ -75,7 +85,10 @@ def save_result(filepath, content):
             _tighten_windows_acl(filepath)
     except FileNotFoundError:
         logger.error(f"路径无效: {filepath}")
+        raise
     except PermissionError:
         logger.error(f"权限不足,无法写入 {filepath}")
+        raise
     except Exception as e:
         logger.error(f"写入失败: {e}")
+        raise

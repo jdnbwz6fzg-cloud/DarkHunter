@@ -387,8 +387,11 @@ def detect_login_config(
     url = f"{scheme}://{host}:{port}{target}"
 
     headers: dict = {}
-    if ua:
-        headers["User-Agent"] = ua
+    # UA 兜底 — 防止上层传 ua=None 时 urllib3 默认值
+    # ``python-urllib/2.x.x`` 被现代 WAF/CDN 反爬直接拒绝 (症状同 python-requests UA)。
+    # 单一来源从 web_utils.FALLBACK_UA 取 (跟 try_web_login / web_request 三处一致)。
+    from .web_utils import FALLBACK_UA
+    headers["User-Agent"] = ua if ua else FALLBACK_UA
 
     # === 1. GET 登录页 ===
     try:

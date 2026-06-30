@@ -28,6 +28,9 @@ class ScanResult:
     target: Optional[str] = None      # 具体目标 (用于日志 / 落盘)
     detail: Optional[str] = None     # 命中时附加信息 (端口号 / HTTP 状态码 / 解析 IP)
     error_msg: Optional[str] = None  # 错误描述 (UNREACHABLE/ERROR 用)
+    evidence: Optional[str] = None   # 证据 (str 跟 VulnResult 对齐, P0-1 unauth 容器列表等
+                                      # 复杂结构由 caller 走 json.dumps 序列化; 落盘 / 报告
+                                      # 统一当 str 处理; 默认 None 保持向后兼容)
 
     @property
     def is_continuable(self) -> bool:

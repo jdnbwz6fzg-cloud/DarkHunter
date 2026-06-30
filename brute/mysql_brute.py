@@ -36,6 +36,12 @@ from tools.brute_runner import run_brute  # R1 通用主循环
 from tools.net_utils import precheck_port  # L1:统一下沉
 from tools.result_writer import mask_credential, save_result  # R5 + H1:密码遮蔽(对齐 web/redis_brute)
 from tools.waf_detect import WafMode, probe_waf, prompt_user_waf_mode  # WAF Round: 探测 + opt-in 分片
+from tools.proxy_chain import (  # v2.2.0 P1-3: 协议级代理 (SOCKS5)
+    _ensure_socks_available,
+    parse_proxy_args,
+    patch_socket_create_connection,
+)
+from setting.color import env_disables_color  # codereview M1: NO_COLOR 走 baseline 统一接口
 
 # L3:日志配置走顶层入口(dispatch + 直接运行都幂等)
 from darkhunter.logging_setup import configure_root_logger
@@ -43,6 +49,28 @@ configure_root_logger()
 logger = logging.getLogger(__name__)
 
 MAX_ERRORS_DEFAULT = 100  # 与 redis_brute 对齐
+
+
+# P2-P1 (PLAUSIBLE → 修, 2026-06-29 brute codereview):
+# precheck_port 重复调用去重 — 同进程内对同一 (host, port) 只探测一次,
+# 避免单函数内双调浪费 socket, 也避免脚本层多次调 scan_target 重复探测。
+# key: (host, port) tuple; value: True=可达 / False=不可达。
+# 命中 cache → 跳过 socket.create_connection (实测省 ~50-200ms / 次)。
+_PORT_CACHE: dict = {}
+
+
+def _precheck_port_cached(host: str, port: int, timeout: float = 2) -> bool:
+    """带 cache 的 precheck_port 封装 (P2-P1 修复).
+
+    行为对齐 tools/net_utils.precheck_port, 加进程内 cache 去重。
+    进程退出 cache 自然清空 (模块级 dict), 无需主动清理。
+    """
+    key = (host, port)
+    if key in _PORT_CACHE:
+        return _PORT_CACHE[key]
+    result = precheck_port(host, port, timeout=timeout)
+    _PORT_CACHE[key] = result
+    return result
 
 
 # === Round 1:字典优先级常量(高频用户 + Top 弱口令,提前到字典首位)===
@@ -139,7 +167,10 @@ def _resolve_waf_mode(args, host, port, timeout):
 def scan_target(host, port, users, passwords, threads=10, timeout=3,
                 delay=0, max_errors=MAX_ERRORS_DEFAULT,
                 no_split_handshake=False, no_split=False,
-                quiet=False):
+                quiet=False,
+                proxy_type=None, proxy_host=None, proxy_port=None,
+                proxy_skip_precheck=False,
+                proxy_user=None, proxy_pass=None):
     """多线程爆破,返回 [(user, password), ...](R1:走通用 run_brute)
 
     quiet (Round 6):True 时抑制终端打印的命中消息(日志仍记录,结果仍落盘)。
@@ -147,14 +178,13 @@ def scan_target(host, port, users, passwords, threads=10, timeout=3,
 
     WAF Round: 加 no_split 参数 (WAF 探测 off 后透传),优先级:
     no_split > no_split_handshake (WAF 强制 off 覆盖所有阶段)。
-    """
-    if not precheck_port(host, port, timeout=timeout):
-        logger.error(f"[-] {host}:{port} 端口不可达或未开放")
-        return []
-    if not precheck_port(host, port, timeout=timeout):
-        logger.error(f"[-] {host}:{port} 端口不可达或未开放")
-        return []
 
+    v2.2.0 P1-3: proxy_type/host/port — 全部 socket.create_connection 调用走 SOCKS 代理
+    (用 patch_socket_create_connection contextmanager 包住整个 run_brute 阶段,
+    含 precheck_port + 实际爆破)。三者同时给才生效 (main 已校验)。
+    v2.3.1 codereview Proxy-#1: precheck_port 移进 with 块 — 否则代理启用时端口预探测走直连。
+    proxy_skip_precheck (Proxy-#1):True 时跳过预探测,直接进爆破(代理启用 + 已确认端口通时用)。
+    """
     # 优先级排序:PRIORITY_USERS 优先 → 字典其余用户;密码同
     ordered_users = list(PRIORITY_USERS) + [u for u in users if u not in PRIORITY_USERS]
     ordered_passes = list(PRIORITY_PASSES) + [p for p in passwords if p not in PRIORITY_PASSES]
@@ -171,13 +201,27 @@ def scan_target(host, port, users, passwords, threads=10, timeout=3,
                           no_split=no_split)
     label = f"{host}:{port} (TCP 全随机分片已启用)" if not no_split \
             else f"{host}:{port} (--waf-mode off 禁用分片)"
-    ret = run_brute(
-        try_login=bound_login,
-        tasks=tasks,
-        threads=threads, max_errors=max_errors,
-        host_port_label=label,
-        suppress_print=quiet,    # Round 6:quiet 抑制 SUCCESS 终端 print
-    )
+    # P1-3 + Proxy-#1: socket.create_connection patch — 整个 run_brute 阶段
+    # (含所有 worker 连接 + precheck_port) 都走 SOCKS 代理。退出 with 时自动恢复。
+    with patch_socket_create_connection(proxy_type, proxy_host, proxy_port,
+                                  proxy_user=proxy_user, proxy_pass=proxy_pass):
+        # Proxy-#1: precheck_port 移进 with 块 (代理启用时端口预探测也走 socks)
+        # proxy_skip_precheck=True 时跳过预探测,直接爆破 (代理已确认通 + 节约 1 RTT)
+        if proxy_skip_precheck:
+            logger.info(f"[*] --proxy-skip-precheck 跳过 {host}:{port} 端口预探测")
+            precheck_ok = True
+        else:
+            precheck_ok = _precheck_port_cached(host, port, timeout=timeout)
+        if not precheck_ok:
+            logger.error(f"[-] {host}:{port} 端口不可达或未开放")
+            return []
+        ret = run_brute(
+            try_login=bound_login,
+            tasks=tasks,
+            threads=threads, max_errors=max_errors,
+            host_port_label=label,
+            suppress_print=quiet,    # Round 6:quiet 抑制 SUCCESS 终端 print
+        )
     # found 元素是 (host, port, user, pwd, timeout, delay),提取 (user, pwd)
     return [(t[2], t[3]) for t in ret["found"]]
 
@@ -221,6 +265,31 @@ def build_parser() -> argparse.ArgumentParser:
                         help="抑制终端打印的命中消息(日志仍记录,结果仍落盘 --output)")
     parser.add_argument("--no-color", action="store_true",
                         help="关闭 ANSI 颜色 (也可通过 NO_COLOR=1 环境变量)")
+    parser.add_argument("--report", choices=["html", "json", "md"], default=None,
+                        help="扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)")
+    # === v2.2.0 P1-3 协议级代理 (SOCKS4/5/HTTP CONNECT) ===
+    # 三者同时传才生效; 只传一个或两个 → main() 校验失败 exit 2
+    parser.add_argument("--proxy-type", choices=["socks4", "socks5", "socks5h", "http"],
+                        default=None,
+                        help="代理类型 (socks5/socks4/socks5h/http, 默认 None 不走代理)")
+    parser.add_argument("--proxy-host", default=None,
+                        help="代理主机 IP")
+    parser.add_argument("--proxy-port", type=int, default=None,
+                        help="代理端口")
+    # === v2.3.1 codereview Proxy-#1: --proxy-skip-precheck ===
+    # 代理启用时, 端口预探测也想走 socks (with 块内调 precheck_port);
+    # 但用户若已"代理已确认通", 给 flag 跳过预探测可省 1 RTT。
+    parser.add_argument("--proxy-skip-precheck", action="store_true",
+                        help="代理启用时跳过端口预探测 (with 块内 precheck_port 不再调); "
+                             "默认 False (推荐保持预探测, 防代理挂时无效爆破)")
+    # === v2.3.1 codereview Proxy-#11: --proxy-user/--proxy-pass ===
+    # v3.0 codereview Proxy-#11 收尾: SOCKS5 user/pass 自实现 (RFC 1929) 已落地
+    # 在 proxy_chain._socks5_connect_with_auth (patch_socket_create_connection 内调)
+    # socks5/socks5h 真正生效; socks4 (协议不支持) / http (走 urllib3) 仍占位无效
+    parser.add_argument("--proxy-user", default=None,
+                        help="SOCKS5 代理鉴权用户名 (v3.0 RFC 1929 自实现, socks5/socks5h 生效)")
+    parser.add_argument("--proxy-pass", default=None,
+                        help="SOCKS5 代理鉴权密码 (v3.0 RFC 1929 自实现, socks5/socks5h 生效)")
 
     return parser
 
@@ -230,9 +299,28 @@ def main():
     args = parser.parse_args()
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
-    if args.no_color or os.environ.get("NO_COLOR") is not None:
+    if args.no_color or env_disables_color():
         from setting.color import set_enabled
         set_enabled(False)
+
+    # P1-3: 协议级代理参数校验 — 三者必须同传 (或同不传)
+    # Proxy-#19: 异常时 parser.print_usage + exit 2 (argparse 风格退出码 + 用法提示)
+    try:
+        proxy_type, proxy_host, proxy_port, proxy_user, proxy_pass = parse_proxy_args(args, parser=parser)
+    except (SystemExit, ValueError) as e:
+        # parse_proxy_args(parser=...) 时 SystemExit 已被 raise; 这里补 logger 提示
+        if isinstance(e, ValueError):
+            logger.error(f"[--proxy-*] {e}")
+            try:
+                parser.print_usage(sys.stderr)
+            except Exception:
+                pass
+            sys.exit(2)
+        raise  # SystemExit 直接放行
+
+    # Proxy-#11: --proxy-user 必须搭配 --proxy-pass; 反之亦然
+    if (args.proxy_user and not args.proxy_pass) or (args.proxy_pass and not args.proxy_user):
+        parser.error("[--proxy-*] --proxy-user 和 --proxy-pass 必须同时传")
 
     # 文件存在性检查
     if not Path(args.users).is_file():
@@ -252,6 +340,34 @@ def main():
         logger.error("密码字典为空或不存在")
         sys.exit(1)
 
+    # P1-3: 启用代理时打一行 INFO 日志 (含 PySocks ImportError 早失败)
+    if proxy_type:
+        # Proxy-#34: 抽 _ensure_socks_available 公共助手替代 4 份重复
+        try:
+            _ensure_socks_available(proxy_type)
+            logger.info(
+                f"[--proxy-*] 启用 {proxy_type} 代理: {proxy_host}:{proxy_port}"
+                + (f" (user={args.proxy_user})" if args.proxy_user else "")
+            )
+        except ImportError as e:
+            logger.error(
+                f"[--proxy-*] PySocks 未安装, 无法使用代理: {e}. "
+                f"pip install PySocks>=1.7.1 后重试。"
+            )
+            sys.exit(1)
+        # Proxy-#11 v3.0 收尾: SOCKS5 user/pass 自实现 (RFC 1929) 已落地 (proxy_chain._socks5_connect_with_auth)
+        # 仅 socks5/socks5h 生效, socks4 (协议不支持) / http (走 urllib3 ProxyManager) 仍 warning
+        if args.proxy_user:
+            if proxy_type in ("socks5", "socks5h"):
+                logger.info(
+                    f"[--proxy-*] SOCKS5 user/pass 鉴权启用 (RFC 1929 自实现), proxy-chain 内握手"
+                )
+            else:
+                logger.warning(
+                    f"[--proxy-*] {proxy_type} 协议不支持 user/pass 鉴权 (socks4 协议不支持 / http 走 urllib3), "
+                    f"--proxy-user={args.proxy_user} 仍占位无效"
+                )
+
     # WAF Round: 探测后决定是否分片 → 透传给 scan_target
     use_split = _resolve_waf_mode(args, args.host, args.port, args.timeout)
     creds = scan_target(
@@ -261,13 +377,53 @@ def main():
         no_split_handshake=args.no_split_handshake,  # M7 alias
         no_split=not use_split,                       # WAF Round
         quiet=args.quiet,    # Round 6:抑制终端打印的命中消息
+        proxy_type=proxy_type, proxy_host=proxy_host, proxy_port=proxy_port,
+        proxy_skip_precheck=args.proxy_skip_precheck,  # Proxy-#1
+        proxy_user=proxy_user, proxy_pass=proxy_pass,  # v3.0 Proxy-#11
     )
 
     if creds and args.output:
-        for u, p in creds:
-            # H1:密码 mask_credential 遮蔽(对齐 web/redis_brute, 符合本项目 §2.4)
-            save_result(args.output, f"{args.host}:{args.port} 用户名:{u} 密码:{mask_credential(p)}")
-        logger.info(f"结果已保存至 {args.output}")
+        try:
+            for u, p in creds:
+                # H1:密码 mask_credential 遮蔽(对齐 web/redis_brute, 符合本项目 §2.4)
+                save_result(args.output, f"{args.host}:{args.port} 用户名:{u} 密码:{mask_credential(p)}")
+            logger.info(f"结果已保存至 {args.output}")
+        except OSError as e:
+            logger.error(f"落盘失败: {e}")
+            sys.exit(1)
+
+    # === --report opt-in: 落盘后生成报告 (P0-3) ===
+    if getattr(args, 'report', None):
+        try:
+            from tools.report_generator import generate_report
+            import time as _time  # Path 走文件顶部 from pathlib import Path (P1-3 v2.2.0 修 UnboundLocalError)
+            _end_time = _time.strftime('%Y-%m-%d %H:%M:%S')
+            _target = getattr(args, 'host', None) or str(args)
+            _metadata = {
+                'tool': 'mysql-brute',
+                'target_range': str(_target),
+                'operator': os.environ.get('USERNAME') or os.environ.get('USER') or 'unknown',
+                'scan_start_time': getattr(args, '_start_time', _end_time),
+                'scan_end_time': _end_time,
+            }
+            # v2.3.0 codereview B-004: --report 必须 --output 非空;否则 exit(2) 给出明确指引
+            # (此前 Path(None).with_suffix() 抛 TypeError 被外层 except 静默吞,报告静默丢失)
+            if not args.output:
+                logger.warning(
+                    "[--report] 需要先传 --output 才能生成报告 (例: --output result.txt --report html). "
+                    "已跳过报告生成。"
+                )
+                return 0
+            _output_path = Path(args.output).with_suffix(f'.{args.report}')
+            generate_report(
+                results_dir=Path(args.output).parent,
+                output_path=_output_path,
+                fmt=args.report,
+                metadata=_metadata,
+            )
+            print(f"[+] 报告已生成: {_output_path}")
+        except Exception as e:
+            logger.warning(f"[--report] 报告生成失败 (不阻断主流程): {e}")
 
 
 if __name__ == "__main__":

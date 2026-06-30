@@ -3,7 +3,7 @@
 """Shared scan loop for the recon subsystem.
 
 Replaces the duplicated ThreadPoolExecutor template that used to live in each
-of the 5 scan_*.py CLIs.
+of the 8 scan_*.py CLIs.
 
 Design:
     run_scan(items, probe, *, scan_name, threads, timeout, delay, max_errors,
@@ -33,13 +33,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, List, Optional, Tuple
 
 from setting import color as _color_module  # noqa: F401  re-export for color.enabled read in run_scan
-from setting.color import Colors
+from setting.color import Colors, cprint
 from tools.scan_result import ScanResult, ScanStatus
 from ._banner import print_banner
 
 logger = logging.getLogger(__name__)
 
-# Default progress granularity (aligned with mysql_brute template; all 5 scan_*
+# Default progress granularity (aligned with mysql_brute template; all 8 scan_*
 # tools use 50). Per-tool CLIs can override via the progress_every argument.
 DEFAULT_PROGRESS_EVERY = 50
 
@@ -141,20 +141,34 @@ def run_scan(
 
                 if result.status is ScanStatus.FOUND:
                     line = _fmt(item, result)
-                    # FOUND hits emit BRIGHT_GREEN ANSI in stdout when both
+                    # FOUND hits emit colored ANSI in stdout when both
                     # color_hits (per-tool opt-out, default True) and
                     # setting.color.enabled (global flag, set by --no-color or
-                    # NO_COLOR=1 env, also auto-disabled when stdout isn't a TTY)
+                    # NO_COLOR env, also auto-disabled when stdout isn't a TTY)
                     # agree. Saved line in `found[]` stays plain so save_result
                     # writes clean text to file.
                     #
                     # Bug fix (2026-06-27): 之前只检查 color_hits, 不检查
-                    # color.enabled, 导致 dispatcher 路径下 --no-color / NO_COLOR=1
-                    # 都会失效 (hits 仍然带 ANSI). 5 个 scan_* 工具都受影响.
-                    if color_hits and _color_module.enabled:
-                        print(f"{Colors.BRIGHT_GREEN}{line}{Colors.RESET}")
-                    else:
-                        print(line)
+                    # color.enabled, 导致 dispatcher 路径下 --no-color / NO_COLOR
+                    # 都会失效 (hits 仍然带 ANSI). 8 个 scan_* 工具都受影响.
+                    #
+                    # Bug fix (2026-06-29 codereview H2/X4 + M5):
+                    #   - 逐行染色: 命中行 BRIGHT_GREEN, "[!]" 开头的告警行
+                    #     (如 scan_port CVE 多行 detail) 染 BRIGHT_RED, 不再把
+                    #     整段(含 [!] 行)一律染绿。
+                    #   - 走 setting.color.cprint (自带 UnicodeEncodeError 兜底):
+                    #     GBK 终端遇中文 CMS 名 / emoji 不再整进程崩, 而是 ?
+                    #     替换继续跑。原裸 print() 无兜底。
+                    use_color = color_hits and _color_module.enabled
+                    for sub in line.split("\n"):
+                        hit_color = ""
+                        if use_color:
+                            hit_color = (
+                                Colors.BRIGHT_RED
+                                if sub.lstrip().startswith("[!]")
+                                else Colors.BRIGHT_GREEN
+                            )
+                        cprint(sub, hit_color)
                     found.append((item, line))
                 elif result.is_continuable:
                     error_count += 1
@@ -164,7 +178,7 @@ def run_scan(
                             f"{result.error_msg}"
                         )
                     if error_count >= max_errors:
-                        logger.error("consecutive protocol errors, abort scan")
+                        logger.error("cumulative protocol errors exceeded max, abort scan")
                         stop_flag = True
                 elif result.status is ScanStatus.UNREACHABLE:
                     if completed <= 5:
@@ -191,6 +205,11 @@ def run_scan(
             # 后续 with __exit__ 再 shutdown 一次是 no-op (ThreadPoolExecutor
             # 内部 _shutdown 标志守护).
             stop_flag = True
+            # M16 (2026-06-29 codereview): 先打即时反馈, 再 shutdown。
+            #   executor.shutdown(wait=True) 会阻塞到在飞 probe 跑完 (最坏等
+            #   --timeout, --delay 大时更久), 把反馈 print 提到 shutdown 之前,
+            #   避免长 timeout / 高并发下体感卡几秒才出 "interrupted" 消息。
+            print("\n[!] interrupted by user (Ctrl+C)", file=sys.stderr)
             try:
                 # Python 3.9+: cancel_futures=True 让未起的 future 直接取消,
                 # 不再塞新 probe 进队列, in-flight (最多 threads 个) 仍跑完
@@ -198,11 +217,8 @@ def run_scan(
                 executor.shutdown(wait=True, cancel_futures=True)
             except TypeError:
                 # Python < 3.9: cancel_futures 不可用, 退化为 wait=True.
-                # 仍保留: (1) 立即给用户反馈 "[!] interrupted by user",
-                # (2) exit 130 (128 + SIGINT 2). pyproject.toml 写 requires-python
-                # = ">=3.8", 所以 3.8 也得支持.
+                # pyproject.toml 写 requires-python = ">=3.8", 所以 3.8 也得支持.
                 executor.shutdown(wait=True)
-            print("\n[!] interrupted by user (Ctrl+C)", file=sys.stderr)
             sys.exit(130)
 
     if not found:

@@ -242,3 +242,94 @@ PATH_MYSQL_DEFAULT_PASSWD = WORDLISTS_DIR / "mysql_default_passwd.txt"      # 16
 
 # SSH 默认凭据 (TSV: user<TAB>pass)
 PATH_SSH_DEFAULT_CREDS = WORDLISTS_DIR / "ssh_default_creds.txt"            # 126 行
+
+# === Phase 1 (2026-06-29) 内网爆破凭据字典 ===
+# 数据库类 (TSV user<TAB>pass)
+PATH_MSSQL_DEFAULT_CREDS = WORDLISTS_DIR / "mssql_default_creds.txt"        # ~57 行
+PATH_POSTGRES_DEFAULT_CREDS = WORDLISTS_DIR / "postgres_default_creds.txt"  # ~66 行
+PATH_MONGODB_DEFAULT_CREDS = WORDLISTS_DIR / "mongodb_default_creds.txt"    # ~45 行
+# Windows 远程类 (TSV user<TAB>pass; vnc 单列 password)
+PATH_SMB_DEFAULT_CREDS = WORDLISTS_DIR / "smb_default_creds.txt"            # ~58 行
+PATH_RDP_DEFAULT_CREDS = WORDLISTS_DIR / "rdp_default_creds.txt"            # ~53 行
+PATH_VNC_DEFAULT_CREDS = WORDLISTS_DIR / "vnc_default_creds.txt"            # ~33 行 (单列 password, VNC 无 user)
+# 旧协议类 (snmp 单列 community; ftp/telnet TSV)
+PATH_SNMP_DEFAULT_CREDS = WORDLISTS_DIR / "snmp_default_creds.txt"          # ~44 行 (单列 community)
+PATH_FTP_DEFAULT_CREDS = WORDLISTS_DIR / "ftp_default_creds.txt"            # ~93 行
+PATH_TELNET_DEFAULT_CREDS = WORDLISTS_DIR / "telnet_default_creds.txt"      # ~61 行
+
+# === v1.2.0 (2026-06-29) web 应用漏洞扫描字典 (单列 payload) ===
+PATH_SQLI_PAYLOADS = WORDLISTS_DIR / "sqli_payloads.txt"           # ~50 行 (boolean/time/error/UNION)
+PATH_XSS_PAYLOADS = WORDLISTS_DIR / "xss_payloads.txt"             # ~40 行 (reflected/DOM/Cookie)
+PATH_SSRF_TARGETS = WORDLISTS_DIR / "ssrf_targets.txt"             # ~30 行 (内网 IP + callback URL)
+PATH_CMDI_PAYLOADS = WORDLISTS_DIR / "cmdi_payloads.txt"           # ~20 行 (Bash/Shlex)
+PATH_SSTI_PAYLOADS = WORDLISTS_DIR / "ssti_payloads.txt"           # ~30 行 (Jinja2/Twig/Freemarker)
+PATH_DESER_PAYLOADS = WORDLISTS_DIR / "deser_payloads.txt"         # ~12 行 (Fastjson/Jackson 反序列化入口 marker, 默认 --exploit off)
+PATH_DESER_EXPLOITS = WORDLISTS_DIR / "deser_exploits.txt"         # ~26 行 (真实 ysoserial RCE, 需 --exploit on 才加载)
+PATH_SHIRO_KEYS = WORDLISTS_DIR / "shiro_keys.txt"                 # ~10 行 (公开默认 KEY, CBC/GCM)
+PATH_UPLOAD_PAYLOADS = WORDLISTS_DIR / "upload_payloads.txt"       # ~20 行 (NullByte/MIME/文件头/CVE-2017-15715)
+PATH_CRYPTO_JS_LIBS = WORDLISTS_DIR / "crypto_js_libs.txt"         # ~10 行 (CryptoJS / jsencrypt 库特征)
+
+# === v2.2.0 (2026-06-30) P1-2 nuclei 严重度字典 ===
+PATH_NUCLEI_SEVERITY = WORDLISTS_DIR / "nuclei_severity.txt"      # 5 行 (critical/high/medium/low/info)
+
+
+# ============================================================
+# TSV 凭据加载 (Phase 1, 8 个 user<TAB>pass 字典共用)
+# ============================================================
+def load_user_pass_tsv(path: str | Path) -> list[tuple[str, str]]:
+    """TSV 凭据加载 (user<TAB>pass), Phase 1 内网爆破字典专用.
+
+    返回 [(user, password), ...] 列表:
+    - 跳过空行 / 注释行 (# 开头)
+    - 双列 user<TAB>pass → (user, pass)
+    - 单列无 TAB → (line, "") (兼容 mysql_default_users 等纯用户名字典)
+    - 3+ 列只取前 2 列
+    - user 为空字符串的行跳过
+
+    :raises FileNotFoundError: 路径不存在
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(p)
+    raw = p.read_text(encoding="utf-8-sig", errors="replace")
+    out: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        line = line.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        if "\t" in line:
+            parts = line.split("\t", 1)
+            user = parts[0].strip()
+            pwd = parts[1].strip() if len(parts) > 1 else ""
+        else:
+            user = line.strip()
+            pwd = ""
+        if user:
+            out.append((user, pwd))
+    return out
+
+
+# ============================================================
+# Payload 字典加载 (v1.2.0 web_vuln_scan 12 个 utils 共用)
+# ============================================================
+def load_payload_list(path: str | Path) -> list[str]:
+    """Payload 字典加载 (单列, 空行 / # 开头跳过).
+
+    与 load_lines 的区别:
+    - payload 一般较短 (< 1KB), 不做归一化
+    - 严格保留大小写 (SQL/XSS payload 区分大小写)
+    - 允许特殊字符 (` < > & ' " ; 等)
+
+    :raises FileNotFoundError: 路径不存在
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(p)
+    raw = p.read_text(encoding="utf-8-sig", errors="replace")
+    out = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        out.append(line)
+    return out
