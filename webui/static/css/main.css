@@ -1,0 +1,390 @@
+/*
+ * @Project : DarkHunter
+ * @File    : webui/static/css/main.css
+ * @Author  : darkhunter-team
+ * @Time    : 2026-07-01
+ * @脚本说明: DarkHunter WebUI 主样式 — 深色主题 + 4 态染色 + 进度条 + 表格.
+ *
+ * 设计要点:
+ *   - 深色主题 (跟项目其它 web 工具一致, 例如 web_brute 控制台).
+ *   - 4/6 态染色 (复用项目规范 §2.5): FOUND / SUCCESS / NOT_FOUND / DENIED / UNREACHABLE / ERROR.
+ *   - 桌面优先 (≥1024px), 移动端不保证 (Phase 1 范围外).
+ *   - 不引任何 CSS 框架 (无 Bootstrap / Tailwind), 全部原生 CSS.
+ */
+
+/* === 重置 + 全局 === */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #0f1115;
+    color: #e1e3e8;
+    line-height: 1.5;
+    min-width: 1024px;
+}
+
+a { color: #4ea1ff; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+code, .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace; font-size: 0.9em; }
+
+/* === 顶栏 === */
+.topbar {
+    background: #1a1d24;
+    border-bottom: 1px solid #2a2e36;
+    padding: 12px 24px;
+}
+.topbar-inner {
+    max-width: 1280px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.brand {
+    font-size: 18px;
+    font-weight: 600;
+    color: #fff;
+}
+.brand-version {
+    color: #6c757d;
+    font-size: 14px;
+    margin-left: 4px;
+}
+.topnav { display: flex; gap: 16px; }
+.topnav a {
+    color: #b0b6c0;
+    padding: 4px 10px;
+    border-radius: 4px;
+    transition: background 0.15s;
+}
+.topnav a:hover { background: #2a2e36; text-decoration: none; color: #fff; }
+
+/* === Banner === */
+.banner {
+    padding: 10px 24px;
+    margin: 16px auto;
+    max-width: 1280px;
+    border-radius: 4px;
+    font-size: 14px;
+}
+.banner-warning { background: #3a2a1a; color: #ffc107; border: 1px solid #5a3f1f; }
+.banner-info    { background: #1a2a3a; color: #4ea1ff; border: 1px solid #2a3f5a; }
+
+/* === Main / Footer === */
+.main { max-width: 1280px; margin: 24px auto; padding: 0 24px; }
+.footer {
+    margin-top: 48px;
+    padding: 16px 24px;
+    border-top: 1px solid #2a2e36;
+    text-align: center;
+    color: #6c757d;
+    font-size: 12px;
+}
+
+/* === Hero (首页) === */
+.hero { margin-bottom: 32px; }
+.hero h1 { font-size: 28px; margin-bottom: 8px; }
+.hero-sub { color: #b0b6c0; margin-bottom: 16px; }
+.status-lights { display: flex; gap: 16px; }
+.status-light {
+    padding: 6px 14px;
+    border-radius: 16px;
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    font-size: 14px;
+}
+.status-light-running { color: #ffc107; border-color: #5a3f1f; }
+.status-light-tasks { color: #4ea1ff; }
+
+/* === 工具卡片 === */
+.tool-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+}
+.tool-card {
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    border-radius: 8px;
+    padding: 16px;
+    transition: transform 0.15s, box-shadow 0.15s;
+}
+.tool-card:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+.tool-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+}
+.tool-name { font-size: 18px; font-weight: 600; color: #fff; }
+.tool-category {
+    padding: 2px 8px;
+    background: #2a4f6a;
+    color: #4ea1ff;
+    border-radius: 4px;
+    font-size: 12px;
+}
+.category-recon .tool-category { background: #2a4f6a; color: #4ea1ff; }
+.category-brute .tool-category { background: #5a2a4f; color: #ff6b9d; }
+.category-utility .tool-category { background: #4f5a2a; color: #d4ff4e; }
+.tool-desc { color: #b0b6c0; margin-bottom: 12px; font-size: 14px; }
+.tool-params { display: grid; grid-template-columns: 60px 1fr; gap: 4px 12px; font-size: 13px; margin-bottom: 12px; }
+.tool-params dt { color: #6c757d; }
+.tool-params dd { color: #b0b6c0; }
+.default { color: #6c757d; font-size: 12px; }
+.req { color: #dc3545; }
+
+/* === 按钮 === */
+.btn {
+    display: inline-block;
+    padding: 6px 14px;
+    background: #2a2e36;
+    color: #e1e3e8;
+    border: 1px solid #3a3e46;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.15s;
+}
+.btn:hover { background: #3a3e46; text-decoration: none; }
+.btn-primary { background: #2a5faa; color: #fff; border-color: #3a6fbc; }
+.btn-primary:hover { background: #3a6fbc; }
+.btn-sm { padding: 3px 10px; font-size: 12px; }
+
+/* === Page header === */
+.page-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 24px;
+}
+.page-header h1 { font-size: 24px; }
+.page-header-actions { display: flex; gap: 8px; }
+
+/* === Filter bar === */
+.filter-bar {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    border-radius: 4px;
+    padding: 12px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+}
+.filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.filter-bar select, .filter-bar input {
+    padding: 4px 8px;
+    background: #0f1115;
+    color: #e1e3e8;
+    border: 1px solid #3a3e46;
+    border-radius: 3px;
+}
+
+/* === 表格 === */
+.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    border-radius: 4px;
+    overflow: hidden;
+    margin-bottom: 16px;
+}
+.data-table th, .data-table td {
+    padding: 8px 12px;
+    text-align: left;
+    border-bottom: 1px solid #2a2e36;
+    font-size: 14px;
+}
+.data-table th {
+    background: #20242c;
+    color: #b0b6c0;
+    font-weight: 600;
+    font-size: 13px;
+    text-transform: uppercase;
+}
+.data-table tbody tr:hover { background: #20242c; }
+.data-table .empty-row { text-align: center; color: #6c757d; padding: 24px; }
+.data-table-stub tbody tr td { color: #6c757d; }
+
+/* === 状态徽章 (6 态染色, 复用项目规范 §2.5) === */
+.status-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+}
+.status-FOUND       { background: #dc3545; color: #fff; }   /* 红 — 命中 */
+.status-SUCCESS     { background: #28a745; color: #fff; }   /* 绿 — 成功 */
+.status-NOT_FOUND   { background: #6c757d; color: #fff; }   /* 灰 — 未命中 */
+.status-DENIED      { background: #fd7e14; color: #fff; }   /* 橙 — 拒绝 */
+.status-UNREACHABLE { background: #ffc107; color: #000; }   /* 黄 — 不可达 */
+.status-ERROR       { background: #6f42c1; color: #fff; }   /* 紫 — 错误 */
+.status-PENDING     { background: #495057; color: #fff; }   /* 任务 PENDING */
+.status-RUNNING     { background: #ffc107; color: #000; }   /* 任务 RUNNING */
+.status-TIMEOUT     { background: #6f42c1; color: #fff; }   /* 任务 TIMEOUT */
+
+/* === 进度条 === */
+.progress-section { margin: 24px 0; }
+.progress-section h2 { font-size: 16px; margin-bottom: 8px; }
+.progress-bar {
+    height: 24px;
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    border-radius: 4px;
+    overflow: hidden;
+}
+.progress-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #2a5faa, #4ea1ff);
+    transition: width 0.3s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.progress-bar-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+}
+.progress-meta {
+    margin-top: 8px;
+    color: #b0b6c0;
+    font-size: 13px;
+}
+
+/* === 日志区 === */
+.log-section h2 { font-size: 16px; margin-bottom: 8px; }
+.log-tail {
+    background: #0a0c10;
+    color: #b0e0a0;
+    border: 1px solid #2a2e36;
+    border-radius: 4px;
+    padding: 12px;
+    max-height: 400px;
+    overflow-y: auto;
+    font-family: "JetBrains Mono", Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+/* === 信息卡 (任务详情) === */
+.info-card {
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    border-radius: 4px;
+    padding: 16px;
+    margin-bottom: 16px;
+}
+.info-grid {
+    display: grid;
+    grid-template-columns: 100px 1fr;
+    gap: 8px 16px;
+    font-size: 14px;
+}
+.info-grid dt { color: #6c757d; }
+.info-grid dd { color: #e1e3e8; word-break: break-all; }
+.arg-chip {
+    display: inline-block;
+    background: #2a2e36;
+    padding: 2px 6px;
+    border-radius: 3px;
+    margin-right: 4px;
+    margin-bottom: 2px;
+    font-size: 12px;
+}
+
+/* === 分页器 === */
+.pager {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: center;
+    margin-top: 16px;
+}
+.pager-info { color: #6c757d; font-size: 13px; }
+
+/* === Empty state === */
+.empty {
+    text-align: center;
+    padding: 48px 24px;
+    color: #6c757d;
+}
+.empty h2 { color: #b0b6c0; margin-bottom: 12px; }
+.empty p { margin-bottom: 8px; }
+
+/* === 表单 (新建任务) === */
+.job-form {
+    background: #1a1d24;
+    border: 1px solid #2a2e36;
+    border-radius: 4px;
+    padding: 24px;
+    margin-bottom: 16px;
+}
+.form-tool-picker {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #2a2e36;
+}
+.tool-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.tool-pill {
+    padding: 4px 12px;
+    background: #2a2e36;
+    color: #b0b6c0;
+    border-radius: 12px;
+    font-size: 13px;
+    transition: background 0.15s;
+}
+.tool-pill:hover { background: #3a3e46; text-decoration: none; }
+.tool-pill-active { background: #2a5faa; color: #fff; }
+.form-tool-info h2 { font-size: 20px; margin-bottom: 4px; }
+.form-fields { display: flex; flex-direction: column; gap: 12px; }
+.form-row { display: flex; flex-direction: column; gap: 4px; }
+.form-row label {
+    font-size: 13px;
+    color: #b0b6c0;
+}
+.form-row label .param-name {
+    color: #4ea1ff;
+    font-family: monospace;
+    font-size: 14px;
+}
+.form-row label .param-help { color: #6c757d; }
+.form-row input[type=text],
+.form-row input[type=number] {
+    padding: 6px 10px;
+    background: #0f1115;
+    color: #e1e3e8;
+    border: 1px solid #3a3e46;
+    border-radius: 3px;
+    font-size: 14px;
+}
+.form-row input[type=checkbox] { width: 18px; height: 18px; }
+.form-input-bool { display: flex; gap: 8px; align-items: center; }
+.form-input-bool .hint { color: #6c757d; font-size: 12px; }
+.form-actions {
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid #2a2e36;
+    display: flex;
+    gap: 12px;
+}
+.form-result { margin-top: 16px; }
+.alert {
+    padding: 10px 14px;
+    border-radius: 4px;
+    font-size: 14px;
+}
+.alert-success { background: #1a3a1f; color: #28a745; border: 1px solid #2a5a2f; }
+.alert-error   { background: #3a1a1f; color: #dc3545; border: 1px solid #5a2a2f; }

@@ -28,6 +28,11 @@ classifiers = [
 dependencies = [
     "paramiko>=3.0",
     "urllib3>=1.21",
+    # === v3.1 P0-1 webui 新增 (2026-07-01) ===
+    "fastapi>=0.110,<1.0",     # 3.8+ 兼容 (0.110 是 3.8 最低线)
+    "uvicorn[standard]>=0.27,<1.0",
+    "jinja2>=3.1",             # 模板
+    "pydantic>=2.5,<3.0",      # 类型化 request / response
 ]
 
 # console_scripts: `pip install -e .` 后注册 28 个子工具 + 1 个顶层 darkhunter
@@ -62,6 +67,7 @@ nuclei-brute    = "brute.nuclei_brute:main"
 web-vuln-scan   = "brute.web_vuln_scan:main"
 web-waf-bypass  = "brute.web_waf_bypass:main"
 report          = "tools.report_generator:main"
+darkhunter-webui = "webui.app:main"
 
 # 包发现: setuptools find_packages + py-modules (顶层 darkhunter.py)
 # recon/tools 和 brute/tools 的 __init__.py 用 importlib 把模块挂到 sys.modules
@@ -77,6 +83,12 @@ packages = [
     "recon.tools",
     "brute",
     "brute.tools",
+    "webui",
+    "webui.models",
+    "webui.api",
+    "webui.services",
+    "webui.ws",
+    "webui.templates",
 ]
 
 # 排除无关文件 / 编辑器临时文件

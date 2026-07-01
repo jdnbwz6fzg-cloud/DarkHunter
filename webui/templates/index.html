@@ -1,0 +1,51 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/index.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: WebUI 首页 — 4 个 recon 工具卡片 + 状态灯.
+-->
+{% extends "base.html" %}
+{% block title %}首页 · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="banner banner-warning">
+    警告: 仅限已获书面授权的渗透测试场景使用. 未授权扫描属违法行为.
+</div>
+
+<section class="hero">
+    <h1>DarkHunter 控制台</h1>
+    <p class="hero-sub">浏览器触发扫描 + 实时进度 + 结果展示 — 批次 1: 4 个 recon 工具</p>
+    <div class="status-lights">
+        <span class="status-light status-light-running">
+            运行中: <strong>{{ running_count }}</strong>
+        </span>
+        <a href="/jobs" class="status-light status-light-tasks">
+            任务列表 →
+        </a>
+    </div>
+</section>
+
+<section class="tool-grid">
+    {% for t in tools %}
+    <article class="tool-card category-{{ t.category }}">
+        <header class="tool-card-header">
+            <span class="tool-name">{{ t.name }}</span>
+            <span class="tool-category">{{ t.category }}</span>
+        </header>
+        <p class="tool-desc">{{ t.description }}</p>
+        <dl class="tool-params">
+            {% for p in t.params[:3] %}
+            <dt>{{ p.name }}{% if p.required %} <span class="req">*</span>{% endif %}</dt>
+            <dd>{{ p.help or p.type }}{% if p.default %} <span class="default">(默认 {{ p.default }})</span>{% endif %}</dd>
+            {% endfor %}
+            {% if t.params|length > 3 %}
+            <dt>…</dt>
+            <dd>共 {{ t.params|length }} 个参数</dd>
+            {% endif %}
+        </dl>
+        <a href="/jobs/new?tool={{ t.name }}" class="btn btn-primary">新建任务</a>
+    </article>
+    {% endfor %}
+</section>
+{% endblock %}

@@ -1,0 +1,77 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/results/view.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: 任务结果表格 — 命中行 + mask 后凭据显示 + status 过滤.
+-->
+{% extends "base.html" %}
+{% block title %}任务结果 · {{ job_id[:8] }} · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>任务结果 <code class="mono">{{ job_id[:8] }}</code></h1>
+    <div class="page-header-actions">
+        <a href="/jobs/{{ job_id }}" class="btn">← 任务详情</a>
+        <a href="/jobs" class="btn">任务列表</a>
+    </div>
+</div>
+
+<form class="filter-bar" method="get" action="/jobs/{{ job_id }}/results">
+    <label>
+        状态:
+        <select name="status">
+            <option value="">全部</option>
+            {% for s in statuses %}
+            <option value="{{ s }}" {% if s == status_filter %}selected{% endif %}>{{ s }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <button type="submit" class="btn btn-primary">过滤</button>
+    <a href="/jobs/{{ job_id }}/results" class="btn">重置</a>
+    <span class="pager-info">共 {{ total }} 条</span>
+</form>
+
+{% if rows %}
+<table class="data-table">
+    <thead>
+        <tr>
+            <th>工具</th>
+            <th>目标</th>
+            <th>端口</th>
+            <th>状态</th>
+            <th>详情</th>
+            <th>证据 (masked)</th>
+            <th>时间</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for r in rows %}
+        <tr>
+            <td>{{ r.tool }}</td>
+            <td class="mono">{{ r.host }}</td>
+            <td class="mono">{{ r.port if r.port is not none else '-' }}</td>
+            <td><span class="status-badge status-{{ r.status }}">{{ r.status }}</span></td>
+            <td>{{ r.detail }}</td>
+            <td class="mono">{{ r.evidence }}</td>
+            <td class="mono">{{ r.timestamp }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
+<div class="pager">
+    {% if page > 1 %}
+    <a href="/jobs/{{ job_id }}/results?status={{ status_filter }}&page={{ page - 1 }}&size={{ size }}" class="btn">← 上一页</a>
+    {% endif %}
+    <span class="pager-info">第 {{ page }} 页 (每页 {{ size }})</span>
+    {% if rows|length == size %}
+    <a href="/jobs/{{ job_id }}/results?status={{ status_filter }}&page={{ page + 1 }}&size={{ size }}" class="btn">下一页 →</a>
+    {% endif %}
+</div>
+{% else %}
+<div class="empty">
+    <p>暂无命中行 — 任务可能未命中任何目标, 或 result 解析失败.</p>
+</div>
+{% endif %}
+{% endblock %}

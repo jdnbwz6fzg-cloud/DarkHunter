@@ -3,11 +3,11 @@
 """@Project : DarkHunter
 @File    : tests/verify_round_proxy1.py
 @Author  : 星澄河阮
-@Time    : 2026/6/30 (v3.0 codereview 调优 — 21 项修复落地 + 2 项新 check (Proxy-#11 RFC 1929 + Proxy-#32 socks5h rdns))
+@Time    : 2026/7/1 (v3.0.1.x B-KL-3 收尾 — check_socks5h_real_dns_resolution 真实 DNS 路径对比)
 @脚本说明:
 协议级代理 (SOCKS5/4/HTTP CONNECT) Round 1+2 — proxy_chain 抽象 + 5 协议接 hook 验证 + codereview 兜底。
 
-【覆盖维度 — 19 checks + 2 pytest 函数】
+【覆盖维度 — 20 checks + 2 pytest 函数】
 1) 静态: proxy_chain.py 存在 + 行数 >= 100
 2) 静态: 含 _PROXY_TYPE_MAP / patch_socket_create_connection / get_socks_proxy_for_paramiko / parse_proxy_args / _start_local_socks5_server
 3) 静态: 5 CLI (ssh/mysql/redis/mssql/postgres) 各自加 --proxy-type/--proxy-host/--proxy-port 三个 flag
@@ -44,8 +44,10 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +64,8 @@ CLI_FILES = {
 }
 
 results: list = []  # 全局结果列表, 各 check 完成后追加 True/False
+
+logger = logging.getLogger(__name__)
 
 
 def _check(label: str, ok: bool, detail: str = "") -> bool:
@@ -783,6 +787,148 @@ def check_socks5h_dns_remote_resolution() -> bool:
                   "socks5h=(SOCKS5,True) socks5=(SOCKS5,False) — 远程/本地 DNS 区分正确")
 
 
+def check_socks5h_real_dns_resolution() -> bool:
+    """v3.0.1.x B-KL-3 收尾: 真实对比 socks5h 远程 DNS vs socks5 本地 DNS.
+
+    替代 v3.0 静态断言 (check_socks5h_dns_remote_resolution) — 升级为端到端测试:
+    1. 起本机 SOCKS5 server (proxy_chain._start_local_socks5_server)
+    2. socks5 路径: socksocket.set_proxy(SOCKS5, ..., rdns=False) 连本机 SOCKS5
+       → server 收到 atyp=0x01 (IPv4, PySocks 本地 getaddrinfo 解析后传 IP)
+    3. socks5h 路径: socksocket.set_proxy(SOCKS5, ..., rdns=True) 连本机 SOCKS5
+       → server 收到 atyp=0x03 (domain, PySocks 透传原 host 字符串)
+    4. 校验 _LAST_SOCKS5_CONNECT["atyp"] + ["addr"] 符合预期
+    不依赖 dnslib — 走 stdlib (socksocket.set_proxy + getaddrinfo) 观察 PySocks
+    实际传给 SOCKS5 server 的字节, 比静态 tuple 断言更稳。
+    用 "localhost" 作目标: socks5 (rdns=False) 路径 PySocks 走本地 getaddrinfo
+    拿到 127.0.0.1/::1 → server 收 atyp=0x01/0x04; socks5h (rdns=True) 路径透传 hostname
+    → server 收 atyp=0x03 + 字符串 "localhost".
+    """
+    # socksocket 缺包时优雅 skip (PySocks optional)
+    try:
+        import socks  # noqa: F401
+    except ImportError:
+        return _check("socks5h 真实 DNS (B-KL-3)", True,
+                      "SKIP: PySocks 未安装, 本 check 走 pytest.importorskip 路径")
+
+    # 起 SOCKS5 server (走子进程 — 跟其它 check 范式一致, 避免线程竞态)
+    # 子进程输出 _LAST_SOCKS5_CONNECT 字典的状态: atyp + addr
+    code = (
+        "import sys, socket;\n"
+        "sys.path.insert(0, r'.');\n"
+        "import socks;\n"
+        "import brute.tools.proxy_chain as pc;\n"
+        "from tools.proxy_chain import _start_local_socks5_server, _LAST_SOCKS5_CONNECT;\n"
+        "\n"
+        "test_host = 'localhost';\n"
+        "\n"
+        "# 起 SOCKS5 server\n"
+        "srv, sport = _start_local_socks5_server();\n"
+        "\n"
+        "# 起 sink (双协议栈 — Windows getaddrinfo 解析 localhost 优先返回 ::1, PySocks 走 IPv6)\n"
+        "sink = socket.socket(socket.AF_INET6, socket.SOCK_STREAM);\n"
+        "sink.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1);\n"
+        "sink.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0);  # 也接 IPv4\n"
+        "sink.bind(('::1', 0));\n"
+        "sink.listen(1);\n"
+        "sink_port = sink.getsockname()[1];\n"
+        "\n"
+        "try:\n"
+        "    # Path 1: socks5 + rdns=False\n"
+        "    _LAST_SOCKS5_CONNECT.clear();\n"
+        "    s5 = socks.socksocket();\n"
+        "    s5.set_proxy(socks.SOCKS5, '127.0.0.1', sport, rdns=False);\n"
+        "    s5.settimeout(5);\n"
+        "    try:\n"
+        "        s5.connect((test_host, sink_port));\n"
+        "    except Exception as e:\n"
+        "        print(f'SOCKS5_ERR={type(e).__name__}:{e}', flush=True);\n"
+        "        sys.exit(2);\n"
+        "    finally:\n"
+        "        try: s5.close()\n"
+        "        except Exception: pass\n"
+        "    # drain sink\n"
+        "    try:\n"
+        "        c, _ = sink.accept();\n"
+        "        c.close();\n"
+        "    except Exception: pass\n"
+        "    s5_atyp = _LAST_SOCKS5_CONNECT.get('atyp');\n"
+        "    s5_addr = _LAST_SOCKS5_CONNECT.get('addr');\n"
+        "\n"
+        "    # Path 2: socks5h + rdns=True\n"
+        "    _LAST_SOCKS5_CONNECT.clear();\n"
+        "    s5h = socks.socksocket();\n"
+        "    s5h.set_proxy(socks.SOCKS5, '127.0.0.1', sport, rdns=True);\n"
+        "    s5h.settimeout(5);\n"
+        "    try:\n"
+        "        s5h.connect((test_host, sink_port));\n"
+        "    except Exception as e:\n"
+        "        print(f'SOCKS5H_ERR={type(e).__name__}:{e}', flush=True);\n"
+        "        sys.exit(2);\n"
+        "    finally:\n"
+        "        try: s5h.close()\n"
+        "        except Exception: pass\n"
+        "    try:\n"
+        "        c, _ = sink.accept();\n"
+        "        c.close();\n"
+        "    except Exception: pass\n"
+        "    s5h_atyp = _LAST_SOCKS5_CONNECT.get('atyp');\n"
+        "    s5h_addr = _LAST_SOCKS5_CONNECT.get('addr');\n"
+        "\n"
+        "    print(f'SOCKS5_ATYP={s5_atyp} SOCKS5_ADDR={s5_addr} SOCKS5H_ATYP={s5h_atyp} SOCKS5H_ADDR={s5h_addr}');\n"
+        "finally:\n"
+        "    try: sink.close()\n"
+        "    except Exception: pass\n"
+        "    try: srv.shutdown()\n"
+        "    except Exception: pass\n"
+        "    try: srv.server_close()\n"
+        "    except Exception: pass\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, timeout=20,
+            encoding="utf-8", errors="replace", env=env,
+        )
+        out = r.stdout.strip()
+        err = r.stderr.strip()
+    except Exception as e:
+        return _check("socks5h 真实 DNS (B-KL-3)", False, f"子进程异常: {e}")
+    # 子进程 exit != 0 → 取错误信息
+    if r.returncode != 0:
+        return _check("socks5h 真实 DNS (B-KL-3)", False,
+                      f"子进程 exit={r.returncode} stdout={out!r} stderr={err[:200]!r}")
+    if "SOCKS5_ATYP=" not in out:
+        return _check("socks5h 真实 DNS (B-KL-3)", False,
+                      f"输出格式异常: stdout={out!r}")
+    # 解析 stdout
+    import re as _re
+    m_s5 = _re.search(r"SOCKS5_ATYP=(\d+) SOCKS5_ADDR=(\S+) SOCKS5H_ATYP=(\d+) SOCKS5H_ADDR=(\S+)", out)
+    if not m_s5:
+        return _check("socks5h 真实 DNS (B-KL-3)", False,
+                      f"解析 atyp/addr 失败: stdout={out!r}")
+    s5_atyp = int(m_s5.group(1))
+    s5_addr = m_s5.group(2)
+    s5h_atyp = int(m_s5.group(3))
+    s5h_addr = m_s5.group(4)
+    # 校验: socks5 路径 atyp=0x01 (IPv4) 或 0x04 (IPv6) — PySocks 解析 "localhost" 拿什么算什么
+    #        但 addr 不能是 "localhost" 字符串 (那是 socks5h 行为)
+    #        socks5h 路径 atyp=0x03 (domain) + addr == "localhost"
+    ok_socks5 = s5_atyp in (0x01, 0x04) and s5_addr != "localhost"
+    ok_socks5h = s5h_atyp == 0x03 and s5h_addr == "localhost"
+    if not ok_socks5:
+        return _check("socks5h 真实 DNS (B-KL-3)", False,
+                      f"socks5 路径期望 atyp∈{{0x01,0x04}} + addr≠'localhost', 实际 atyp={s5_atyp} addr={s5_addr!r}")
+    if not ok_socks5h:
+        return _check("socks5h 真实 DNS (B-KL-3)", False,
+                      f"socks5h 路径期望 atyp=0x03 + addr='localhost', 实际 atyp={s5h_atyp} addr={s5h_addr!r}")
+    return _check("socks5h 真实 DNS (B-KL-3)", True,
+                  f"socks5: atyp={s5_atyp} addr={s5_addr} (本地解析 IP) | "
+                  f"socks5h: atyp={s5h_atyp} addr={s5h_addr} (server 远程解析)")
+
+
 # ============================================================
 # 主入口
 # ============================================================
@@ -819,6 +965,9 @@ def main() -> int:
     print("\n[v3.0 codereview 新增 2 checks (Proxy-#11/#32 收尾)]")
     check_socks5_rfc1929_auth()
     check_socks5h_dns_remote_resolution()
+
+    print("\n[v3.0.1.x B-KL-3 收尾 1 check (真实 DNS 路径对比)]")
+    check_socks5h_real_dns_resolution()
 
     passed = sum(results)
     total = len(results)

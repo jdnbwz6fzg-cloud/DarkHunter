@@ -1,0 +1,139 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/jobs/detail.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: 单任务详情 — 进度条 + 实时 stdout tail (WS) + 操作按钮.
+-->
+{% extends "base.html" %}
+{% block title %}任务 {{ job.id[:8] }} · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>任务详情 <code class="mono">{{ job.id[:8] }}</code></h1>
+    <div class="page-header-actions">
+        <a href="/jobs" class="btn">← 任务列表</a>
+        {% if job.status in ['SUCCESS', 'FAILED', 'TIMEOUT'] %}
+        <a href="/jobs/{{ job.id }}/results" class="btn btn-primary">查看结果 →</a>
+        {% endif %}
+    </div>
+</div>
+
+<section class="info-card">
+    <dl class="info-grid">
+        <dt>ID</dt>
+        <dd class="mono">{{ job.id }}</dd>
+        <dt>工具</dt>
+        <dd>{{ job.tool }}</dd>
+        <dt>参数</dt>
+        <dd class="mono">{% for a in job.args %}<span class="arg-chip">{{ a }}</span>{% endfor %}</dd>
+        <dt>状态</dt>
+        <dd><span class="status-badge status-{{ job.status }}" id="job-status">{{ job.status }}</span></dd>
+        <dt>退出码</dt>
+        <dd class="mono" id="job-exit-code">{{ job.exit_code if job.exit_code is not none else '-' }}</dd>
+        <dt>创建时间</dt>
+        <dd class="mono">{{ job.created_at }}</dd>
+        <dt>启动时间</dt>
+        <dd class="mono" id="job-started-at">{{ job.started_at }}</dd>
+        <dt>完成时间</dt>
+        <dd class="mono" id="job-finished-at">{{ job.finished_at }}</dd>
+        <dt>输出文件</dt>
+        <dd class="mono">{{ job.output_file or '-' }}</dd>
+    </dl>
+</section>
+
+<section class="progress-section" id="progress-section">
+    <h2>进度</h2>
+    {% set p = job.progress %}
+    {% set completed = p.get('completed', 0) if p else 0 %}
+    {% set total = p.get('total', 0) if p else 0 %}
+    {% set errors = p.get('errors', 0) if p else 0 %}
+    {% if total > 0 %}
+        {% set pct = (completed * 100 // total) %}
+    {% else %}
+        {% set pct = 0 %}
+    {% endif %}
+    <div class="progress-bar">
+        <div class="progress-bar-fill" id="progress-bar-fill" style="width: {{ pct }}%">
+            <span class="progress-bar-label" id="progress-bar-label">{{ pct }}%</span>
+        </div>
+    </div>
+    <div class="progress-meta" id="progress-meta">
+        已完成 <strong id="progress-completed">{{ completed }}</strong> /
+        总数 <strong id="progress-total">{{ total }}</strong> ·
+        错误 <strong id="progress-errors">{{ errors }}</strong>
+    </div>
+</section>
+
+<section class="log-section">
+    <h2>实时日志</h2>
+    <pre id="log-tail" class="log-tail">(等待输出...)</pre>
+</section>
+
+<script>
+// 启动 WS 连接 (走 static/js/jobs_ws.js).
+document.addEventListener('DOMContentLoaded', function() {
+    if (typeof connectJobWs !== 'function') {
+        console.warn('jobs_ws.js 未加载');
+        return;
+    }
+    window.__darkhunterWs = connectJobWs('{{ job.id }}', function(ev) {
+        if (!ev || !ev.type) return;
+        if (ev.type === 'snapshot') {
+            // 用快照刷新 progress.
+            updateProgress(ev.data.progress || {});
+            if (ev.data.status) updateStatus(ev.data.status);
+            return;
+        }
+        if (ev.type === 'progress') {
+            updateProgress(ev.data);
+            return;
+        }
+        if (ev.type === 'log') {
+            appendLog(ev.data.line || '');
+            return;
+        }
+        if (ev.type === 'done' || ev.type === 'error') {
+            // Bug #20 (2026-07-01): 不再写 "[event] done: {exit_code, output_file}"
+            // 到 stdout 面板, 跟原生 [+]/[!] 命中行混一起脏. done/error 只走
+            // 状态条 + (后续) 结果卡片, 详情 API 已返 exit_code/output_file,
+            // 用户从状态/详情卡看到, 不必在原始日志流里堆事件元数据.
+            updateStatus(ev.type === 'done' ? 'SUCCESS' : 'FAILED');
+            return;
+        }
+    });
+
+    function updateProgress(p) {
+        var completed = p.completed || 0;
+        var total = p.total || 0;
+        var errors = p.errors || 0;
+        var pct = total > 0 ? Math.floor(completed * 100 / total) : 0;
+        var fill = document.getElementById('progress-bar-fill');
+        var label = document.getElementById('progress-bar-label');
+        if (fill) fill.style.width = pct + '%';
+        if (label) label.textContent = pct + '%';
+        var c = document.getElementById('progress-completed');
+        var t = document.getElementById('progress-total');
+        var e = document.getElementById('progress-errors');
+        if (c) c.textContent = completed;
+        if (t) t.textContent = total;
+        if (e) e.textContent = errors;
+    }
+
+    function updateStatus(s) {
+        var el = document.getElementById('job-status');
+        if (!el) return;
+        el.textContent = s;
+        el.className = 'status-badge status-' + s;
+    }
+
+    function appendLog(line) {
+        var pre = document.getElementById('log-tail');
+        if (!pre) return;
+        if (pre.textContent === '(等待输出...)') pre.textContent = '';
+        pre.textContent += line + '\n';
+        pre.scrollTop = pre.scrollHeight;
+    }
+});
+</script>
+{% endblock %}

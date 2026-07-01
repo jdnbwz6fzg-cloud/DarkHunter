@@ -42,10 +42,14 @@ import ipaddress
 import logging
 import os
 import sys
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from recon.common import run_scan
-from recon.tools.fingerprint_scanner import _sanitize_for_print  # GBK 终端打印安全 (L17)
+from recon.tools.fingerprint_scanner import (  # GBK 终端打印安全 (L17) + P1-5 自定义
+    _sanitize_for_print,
+    _load_custom_db,
+    _make_custom_matcher,
+)
 from setting import color
 from tools.cve_match import lookup as cve_lookup
 from tools.result_writer import save_result
@@ -326,6 +330,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="完全静音所有 logger (连 ERROR 都不打)")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="显示 INFO 进度日志 (默认隐藏, 只显示 [+] 命中 + WARNING/ERROR)")
+    # === P1-5 指纹扩容 flag (v3.0.1.x) ===
+    p.add_argument("--fingerprint-db", type=str, default=None, metavar="YAML",
+                   help="自定义规则 yaml 文件, 覆盖内置 (缺 pyyaml 走 warning + 内置)")
+    p.add_argument("--full", action="store_true",
+                   help="深度探测模式 (35+ 路径, 默认 quick 22 路径)")
+    p.add_argument("--tags", type=str, default=None, metavar="TAG",
+                   help="按 tag 过滤 (JAVA/WEB/PHP/PYTHON/GO/IOT/MONITOR, 多个用逗号)")
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    from tools.scan_state import add_resume_args
+    add_resume_args(p)
     return p
 
 
@@ -344,6 +358,10 @@ def main():
 
     # Idempotent root logger handler attach (跟 scan_dir / scan_subdomain 同款).
     _ensure_stderr_handler()
+
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    from tools.scan_state import validate_resume_args
+    validate_resume_args(args)
 
     # 颜色开关
     if args.no_color or color.env_disables_color():
@@ -371,6 +389,29 @@ def main():
     from recon.tools.fingerprint_scanner import pick_random_ua
     ua = args.ua or pick_random_ua()
 
+    # P1-5 指纹扩容: --tags 解析 + --fingerprint-db 自定义 matchers 准备
+    tags_list: Optional[List[str]] = None
+    if getattr(args, 'tags', None):
+        tags_list = [t.strip().upper() for t in args.tags.split(",") if t.strip()]
+    custom_matchers: Optional[List[Callable[[dict], str]]] = None
+    if getattr(args, 'fingerprint_db', None):
+        try:
+            rules = _load_custom_db(args.fingerprint_db)
+        except FileNotFoundError as e:
+            logger.error(f"--fingerprint-db 文件不存在: {args.fingerprint_db} ({e})")
+            sys.exit(2)
+        custom_matchers = []
+        for rule in rules:
+            matcher = _make_custom_matcher(rule)
+            if matcher is not None:
+                custom_matchers.append(matcher)
+        if custom_matchers:
+            logger.info(f"--fingerprint-db 加载 {len(custom_matchers)} 条自定义规则: {args.fingerprint_db}")
+        else:
+            logger.warning(f"--fingerprint-db 解析后无可用规则, 走内置: {args.fingerprint_db}")
+
+    full_mode = bool(getattr(args, 'full', False))
+
     # 每个 target 是 "host[:port]" 字符串, run_scan 把它当 item 传给 probe
     # 但 probe 实际需要 (host, port, scheme, timeout, ua). 这里包一层 closure.
     def probe(target, timeout):
@@ -385,6 +426,9 @@ def main():
         return try_fingerprint(
             host=host, port=port, scheme=args.scheme,
             timeout=timeout, ua=ua,
+            full=full_mode,
+            tags=tags_list,
+            custom_matchers=custom_matchers,
         )
 
     n_targets = len(targets)
@@ -420,6 +464,10 @@ def main():
         format_hit=_fmt,
         color_hits=not args.no_color,
         progress_every=progress_every,
+        # 断点恢复 (P1-4): CMS 指纹探测带 HTTP, 多目标时 resume 价值高.
+        state_db=args.resume or args.state_output,
+        state_cli_name="scan-fingerprint",
+        state_extra=(("scheme", args.scheme), ("cve", bool(args.cve))),
     )
 
     # === P0-2 chain: --auto-pivot 触发默认凭据爆破 (默认 dry_run) ===
@@ -430,7 +478,7 @@ def main():
             from recon.tools.pivot_table import apply_default_creds
             from tools.audit_log import log_chain_event
             from setting.color import cprint
-            import sys
+            # 顶层已 import sys, 不要再 import (会变 local 变量导致外部 sys.exit 报 UnboundLocalError)
 
             for _target, _line in hits:
                 # 解析命中行 -> (service, version)

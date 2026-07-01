@@ -1,0 +1,45 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/base.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: WebUI 顶层骨架 (顶栏 + htmx CDN + main.css + block content).
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=1024">
+    <title>{% block title %}DarkHunter WebUI{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/main.css">
+    <script src="/static/js/htmx.min.js" defer></script>
+    <script src="/static/js/jobs_ws.js" defer></script>
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand">DarkHunter <span class="brand-version">WebUI</span></a>
+            <nav class="topnav">
+                <a href="/">首页</a>
+                <a href="/jobs">任务</a>
+                <a href="/credentials">凭据</a>
+                <a href="/docs" target="_blank">Swagger</a>
+            </nav>
+        </div>
+    </header>
+
+    {% if warning %}
+    <div class="banner banner-warning">
+        {{ warning }}
+    </div>
+    {% endif %}
+
+    <main class="main">
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+        <span>DarkHunter v3.1 · 批次 1 (4 recon 工具) · 仅限已获书面授权的渗透测试场景使用</span>
+    </footer>
+</body>
+</html>

@@ -68,6 +68,11 @@ _PATCH_STACK: list = []
 # 自检 SOCKS5 server 双向 copy 上限 (秒), 防止不活跃 hang (修复 Proxy-#32)
 MAX_PROXY_TUNNEL_SEC = 30
 
+# 最后一个 CONNECT 请求的 (atyp, addr) — v3.0.1.x B-KL-3 实装: 给 check_socks5h_real_dns_resolution
+# 真实对比 socks5 (atyp=0x01 IPv4) vs socks5h (atyp=0x03 domain) DNS 路径
+# 业务层不应读这个 — 仅 verify_round_proxy1.py 单测用
+_LAST_SOCKS5_CONNECT: dict = {}
+
 
 def _resolve_proxy_type(proxy_type: str):
     """把字符串 proxy_type 映射到 socks 模块常量 + 返回 (常量, rdns) 元组.
@@ -560,6 +565,10 @@ class _Socks5Handler(socketserver.BaseRequestHandler):
                 pass
             return
         atyp = data[3]
+        # v3.0.1.x B-KL-3: 记录 (atyp, addr) 给单测验证 rdns 行为
+        # socks5 路径 (rdns=False) → atyp=0x01 (IPv4), server 收到 IP
+        # socks5h 路径 (rdns=True) → atyp=0x03 (domain), server 收到原始域名
+        _LAST_SOCKS5_CONNECT["atyp"] = atyp
         try:
             if atyp == 0x01:  # IPv4
                 addr = socket.inet_ntoa(self.request.recv(4))
@@ -576,6 +585,9 @@ class _Socks5Handler(socketserver.BaseRequestHandler):
         except OSError as e:
             logger.debug(f"[SOCKS5 自检] CONNECT atyp={atyp} 解析失败: {e}")
             return
+        # v3.0.1.x B-KL-3: addr 解析完后回填, 业务层读 _LAST_SOCKS5_CONNECT["addr"] 拿 host
+        _LAST_SOCKS5_CONNECT["addr"] = addr
+        _LAST_SOCKS5_CONNECT["port"] = port
         # 4) 连目标
         try:
             remote = socket.create_connection((addr, port), timeout=5)
@@ -585,14 +597,23 @@ class _Socks5Handler(socketserver.BaseRequestHandler):
             except OSError:
                 pass
             return
-        # 5) 告诉 client 成功
+        # 5) 告诉 client 成功 — bnd.addr 按实际 family 编码 (修复 v3.0.1.x IPv6 bind bug)
+        # 原版硬编码 atyp=0x01 (IPv4) + inet_aton, 但 remote 可能是 IPv6 (::1),
+        # inet_aton("::1") 抛 OSError, 静默吞, client 收不到响应 → "Connection closed unexpectedly"
         try:
             bind = remote.getsockname()
-            self.request.sendall(
-                b"\x05\x00\x00\x01"
-                + socket.inet_aton(bind[0])
-                + bind[1].to_bytes(2, "big")
-            )
+            if ":" in bind[0]:  # IPv6
+                self.request.sendall(
+                    b"\x05\x00\x00\x04"
+                    + socket.inet_pton(socket.AF_INET6, bind[0])
+                    + bind[1].to_bytes(2, "big")
+                )
+            else:  # IPv4
+                self.request.sendall(
+                    b"\x05\x00\x00\x01"
+                    + socket.inet_aton(bind[0])
+                    + bind[1].to_bytes(2, "big")
+                )
         except OSError:
             remote.close()
             return

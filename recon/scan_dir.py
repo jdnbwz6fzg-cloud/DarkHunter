@@ -448,6 +448,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true",
                    help="显示 INFO 进度日志 (scan start / progress / scan complete). "
                         "默认隐藏, 只显示 [+] 命中行 + ERROR/WARNING")
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    from tools.scan_state import add_resume_args
+    add_resume_args(p)
     return p
 
 
@@ -467,6 +470,10 @@ def main():
     # Idempotent root logger handler attach (直接 ``-m recon.scan_dir`` 入口
     # 没有 dispatcher 的 logging_setup, logger.info 会被 silently dropped).
     _ensure_stderr_handler()
+
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    from tools.scan_state import validate_resume_args
+    validate_resume_args(args)
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
     if args.no_color or color.env_disables_color():
@@ -568,6 +575,10 @@ def main():
         format_hit=_format_hit,
         color_hits=not args.no_color,
         progress_every=progress_every,
+        # 断点恢复 (P1-4): 目录扫描慢, 走数千路径时 resume 价值高.
+        state_db=args.resume or args.state_output,
+        state_cli_name="scan-dir",
+        state_extra=(("profile", args.profile), ("no_401_as_found", bool(args.no_401_as_found))),
     )
     # 落盘: 写格式化命中行, 每行一条 (与 scan-host/scan-subdomain 对齐).
     # 修 Bug E 配套: save_result 内部 swallow OSError 静默 exit 0, 加

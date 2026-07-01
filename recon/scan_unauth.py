@@ -203,6 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--output", help="保存命中行到文件 (权限 0600, 格式: host:port detail)",
     )
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    from tools.scan_state import add_resume_args
+    add_resume_args(p)
     return p
 
 
@@ -237,6 +240,15 @@ def main() -> int:
     except ValueError as e:
         cprint(f"[!] {e}", Colors.RED + Colors.BOLD, file=sys.stderr)
         return 2
+
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    from tools.scan_state import validate_resume_args
+    try:
+        validate_resume_args(args)
+    except SystemExit as e:
+        # validate_resume_args 走 sys.exit(2) 而不是 raise; 在 scan_unauth
+        # 里我们要返 int 退出码 (不是 raise), 主动映射 SystemExit -> 2.
+        return int(e.code) if e.code is not None else 2
 
     # --output 父目录 pre-check
     if args.output:
@@ -284,6 +296,56 @@ def main() -> int:
             )
 
     # 走 scan_unauth_batch (agent-A 已实装, ThreadPoolExecutor + per-worker jitter)
+    # === 断点恢复 (P1-4) ===
+    # scan_unauth 走 scan_unauth_batch (不走 run_scan), state 粒度按 service
+    # (单 IP × 11 services 组合, 跟 run_scan "item=str(svc)" 保持一致).
+    # 启动期: 打开 ScanStateDB, 算 signature, 过滤 done services.
+    # 主循环: 每 service mark_done (跟 run_scan 主循环 mark_done 同语义).
+    import json as _json_unauth
+    _state_obj = None
+    _unauth_sig = None
+    _state_db = getattr(args, "resume", None) or getattr(args, "state_output", None)
+    if _state_db:
+        from tools.scan_state import ScanStateDB
+        try:
+            _state_obj = ScanStateDB(_state_db, cli_name="scan-unauth")
+            _unauth_sig = ScanStateDB.signature(
+                "scan-unauth", services,
+                threads=args.threads, timeout=args.timeout,
+                extra=(("https", bool(args.https)), ("target", args.H)),
+            )
+            _done_set = _state_obj.load_done(_unauth_sig)
+            if _done_set:
+                _pending = [s for s in services if s not in _done_set]
+                cprint(
+                    f"[*] resume: skip {len(_done_set)} done, "
+                    f"{len(_pending)} pending (signature={_unauth_sig})",
+                    Colors.BRIGHT_CYAN,
+                )
+                services = _pending
+                if not services:
+                    cprint(
+                        "[*] scan-unauth 全部 done (resume)",
+                        Colors.BRIGHT_GREEN,
+                    )
+                    if _state_obj is not None:
+                        _state_obj.close()
+                    return 0
+            else:
+                cprint(
+                    f"[*] state-db: 首次跑此 signature={_unauth_sig} (0 done)",
+                    Colors.BRIGHT_CYAN,
+                )
+        except (OSError, FileNotFoundError) as e:
+            cprint(
+                f"[!] state-db 打开失败, 走无 state 模式: "
+                f"{type(e).__name__}: {e}",
+                Colors.RED,
+                file=sys.stderr,
+            )
+            _state_obj = None
+            _unauth_sig = None
+
     results = scan_unauth_batch(
         args.H,
         services,
@@ -293,6 +355,19 @@ def main() -> int:
     )
 
     for svc, result in zip(services, results):
+        # 断点恢复: 每 service mark_done (4 态全 done, 跟方案 §3.1 决策 6-9 对齐).
+        if _state_obj is not None and _unauth_sig is not None:
+            try:
+                _state_obj.mark_done(
+                    _unauth_sig, svc, result.status.name,
+                    _json_unauth.dumps(result.detail or ""),
+                )
+            except Exception as e:
+                cprint(
+                    f"[!] state-db mark_done 失败 ({svc}): "
+                    f"{type(e).__name__}: {e} (fail-soft)",
+                    Colors.RED, file=sys.stderr,
+                )
         if result.status is ScanStatus.FOUND:
             _record_hit(svc, result)
         elif result.status is ScanStatus.ERROR:
@@ -305,6 +380,10 @@ def main() -> int:
                 )
                 break
         # UNREACHABLE / NOT_FOUND 不计数不打印 (跟 run_scan 范式一致)
+
+    # 断点恢复: 正常路径 close (idempotent).
+    if _state_obj is not None:
+        _state_obj.close()
 
     scan_end = time.strftime("%Y-%m-%d %H:%M:%S")
     cprint(

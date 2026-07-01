@@ -1,0 +1,23 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/errors/404.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: 通用 404 页面 (Bug #16) — 浏览器访问 /jobs/invalid-uuid 等走 HTML 路由未命中的场景.
+-->
+{% extends "base.html" %}
+{% block title %}404 Not Found · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="error-page">
+    <h1 class="error-code">404</h1>
+    <h2 class="error-title">页面未找到</h2>
+    <p class="error-detail">
+        请求的资源 <code>{{ path }}</code> 不存在或已被移除.
+    </p>
+    <div class="error-actions">
+        <a href="/" class="btn btn-primary">← 返回首页</a>
+        <a href="/jobs" class="btn">任务列表</a>
+    </div>
+</div>
+{% endblock %}

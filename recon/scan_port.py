@@ -441,6 +441,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="在 --service 基础上查 CVE 静态规则 (走 tools.cve_match). "
                         "隐含启用 --service. 默认 off")
     p.add_argument("--output", help="保存开放端口到文件 (权限 0600)")
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    from tools.scan_state import add_resume_args
+    add_resume_args(p)
     return p
 
 
@@ -455,6 +458,10 @@ def main():
     :return: 0 成功 / 1 落盘失败 / 2 参数错.
     """
     args = build_parser().parse_args()
+
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    from tools.scan_state import validate_resume_args
+    validate_resume_args(args)
 
     # Logger handler 挂载: 走 `python -m recon.scan_port` 直接路径时 root
     # logger 无 handler, INFO 调用被静默丢弃 (没输出, 也不报错).
@@ -575,6 +582,10 @@ def main():
         format_hit=lambda p, r: _format_hit(p, r, args.host),
         color_hits=not args.no_color,
         progress_every=progress_every,
+        # 断点恢复 (P1-4): 同 host 同 port 集合可 resume.
+        state_db=args.resume or args.state_output,
+        state_cli_name="scan-port",
+        state_extra=(("service", bool(args.service)), ("cve", bool(args.cve))),
     )
     # === P0-2 chain: --brute-then 触发对应 brute (按 service+port 路由) ===
     if (getattr(args, 'brute_then', False)

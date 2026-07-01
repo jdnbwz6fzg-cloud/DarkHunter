@@ -332,6 +332,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="显示 INFO 进度日志 (scan start / progress / scan complete). "
                         "默认隐藏, 只输出 [+] 命中行 + ERROR/WARNING")
     p.add_argument("--output", help="保存开放端口到文件 (权限 0600/icacls)")
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    from tools.scan_state import add_resume_args
+    add_resume_args(p)
     return p
 
 
@@ -349,6 +352,10 @@ def main():
     # Logger handler 挂载: 走 `python -m recon.scan_stealth` 直接路径时 root
     # logger 无 handler, INFO 调用被静默丢弃. 走 `darkhunter recon scan-stealth`
     # 调度路径时 darkhunter.logging_setup 已挂, 这里再 basicConfig 是 no-op.
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    from tools.scan_state import validate_resume_args
+    validate_resume_args(args)
+
     if args.verbose:
         log_level = logging.INFO
     elif args.quiet:
@@ -450,6 +457,10 @@ def main():
         format_hit=lambda p, r: _format_hit(p, r, args.host),
         color_hits=not args.no_color,
         progress_every=progress_every,
+        # 断点恢复 (P1-4): SYN 隐蔽扫描慢, resume 价值高.
+        state_db=args.resume or args.state_output,
+        state_cli_name="scan-stealth",
+        state_extra=(("send_rst", bool(args.send_rst)),),
     )
 
     # 落盘: 写 host:port 每行一条 (与 scan-port 对齐).

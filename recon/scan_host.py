@@ -45,6 +45,7 @@ from setting import color
 from tools.address_tool import parse
 from tools.host_scanner import try_host_alive
 from tools.result_writer import save_result
+from tools.scan_state import add_resume_args, validate_resume_args
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "追加写入, 重跑会累积)")
     parser.add_argument("--no-color", action="store_true",
                         help="关闭 ANSI 颜色输出 (也可通过 NO_COLOR=1 环境变量)")
+    parser.add_argument("--no-confirm", action="store_true",
+                        help="关闭 ICMP 二次确认 (用户验收批次 1 加, 默认开). "
+                             "首次 ping exit 0 标 FOUND 后, 默认会再 ping "
+                             "一次确认存活, 抗 ARP / NAT / RST 假阳性. "
+                             "需要最大吞吐 (e.g. 大段 /16 已知无假阳性环境) "
+                             "时加此旁路.")
     parser.add_argument("--report", choices=['html', 'json', 'md'], default=None,
                         help='扫描后自动生成报告 (html/json/md, 默认不生成, 保持向后兼容)')
     parser.add_argument("--quiet", action="store_true",
@@ -171,6 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="显示 INFO 进度日志 (scan start / progress / scan complete). "
                              "默认隐藏, 只显示 [+] 命中行 + ERROR/WARNING")
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    add_resume_args(parser)
     return parser
 
 
@@ -260,9 +269,18 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
+    # Bug #24 修 (2026-07-01): line-buffer reconfigure 在 ``recon/__init__.py``
+    # 模块顶部 import 期执行 (console_script ``from recon.scan_host import main``
+    # 会触发 recon 包 import, 顺带 reconfigure 子进程 stdout/stderr). 此处不
+    # 重复, 保持 main 启动期 idempotent.
+
     # Idempotent root logger handler attach (直接 ``-m recon.scan_host`` 入口
     # 没有 dispatcher 的 logging_setup, logger.info 会被 silently dropped).
     _ensure_stderr_handler()
+
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    # state_db 默认 None, 走原 4 态路径 (向下兼容, 0 行为变化).
+    validate_resume_args(args)
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
     if args.no_color or color.env_disables_color():
@@ -345,6 +363,7 @@ def main():
         return try_host_alive(
             host, timeout=timeout, mode=args.probe, tcp_ports=tcp_ports,
             iface=getattr(args, "iface", None),
+            confirm=not args.no_confirm,
         )
 
     # 自适应 progress 频率 (跟 scan-port 对齐): 大目标数时降日志噪声,
@@ -373,6 +392,10 @@ def main():
         format_hit=_format_hit,
         color_hits=not args.no_color,
         progress_every=progress_every,
+        # 断点恢复 (P1-4): 启动时校验过互斥, 这里 resume/state_output 二选一.
+        state_db=args.resume or args.state_output,
+        state_cli_name="scan-host",
+        state_extra=(("probe", args.probe), ("tcp_ports", ",".join(str(p) for p in tcp_ports))),
     )
 
     # 落盘: 写格式化命中行, 每行一条 (与其它 4 个 scan_* 工具对齐;
@@ -381,14 +404,31 @@ def main():
     # save_result 内部已经 logger.error 路径无效, 但仍返回成功 (不会抛异常).
     # 用户期望: 落盘失败时整个 CLI 退出码 != 0, 让 shell 脚本能感知.
     # 修 Bug F (2026-06-27): 之前落盘失败 exit 0, 看起来成功实际没写.
-    if args.output and hits:
+    #
+    # Bug #21 修 (2026-07-01): 100 线程并发扫描 /24 时, hits 列表按 future
+    # 完成时间乱序 (.1, .2, .3, .7, .36, .10 ...). 落盘前按 IP 数值序排好,
+    # 用户阅读/工具导入都顺手. key 走 ipaddress.IPv4Address (整数比较),
+    # 不是 sorted(str) (str 字典序会让 '10' < '2' 因为 '1' < '2', 导致
+    # .1, .10, .100, .125, .2 乱, 必须用数值序). host 非 IPv4 串 (e.g.
+    # 子网扫描时未来加入主机名探测) 走 try/except fallback str 字典序.
+    import ipaddress as _ipaddr
+    def _ip_sort_key(hl):
+        # tuple (is_name, ip_int_or_str): 数字 IP 排前, host 名 fallback
+        # 排后. is_name=0 时 int 可比, is_name=1 时 str 可比, 不会冲突.
+        host = str(hl[0])
         try:
-            for _host, line in hits:
+            return (0, _ipaddr.IPv4Address(host)._ip)
+        except (ValueError, TypeError):
+            return (1, host)
+    if args.output and hits:
+        hits_sorted = sorted(hits, key=_ip_sort_key)
+        try:
+            for _host, line in hits_sorted:
                 save_result(args.output, line)
         except OSError as e:
             logger.error(f"--output 落盘失败: {e}")
             sys.exit(1)
-        logger.info(f"results saved to {args.output} ({len(hits)} entries)")
+        logger.info(f"results saved to {args.output} ({len(hits_sorted)} entries, sorted by IP)")
 
     # === --report opt-in: 落盘后生成报告 (P0-3) ===
     if getattr(args, 'report', None):

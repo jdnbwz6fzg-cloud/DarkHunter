@@ -140,6 +140,12 @@ wordlists/upload_payloads.txt
 /data/vulinbox_test/
 /tests/_vulinbox_*.py
 
+# === webui 批次 1 (2026-07-01) ===
+# 一次屏蔽整个 data/ 子树: jobs 状态文件 / verify log/pid / 任何 *_jobs/ 子目录.
+# 比 data/vulinbox_test/ 更彻底, 避免遗漏 webui_jobs_8765/ 等新增子目录.
+# 注: data/ 下历史凭据 (passwd.txt / user.txt / .66_ports.txt 等) 上面已逐项屏蔽.
+/data/
+
 # 临时字典 / 调优残渣
 /wordlists/_tmp_*.txt
 /_t_valid_pwd.txt

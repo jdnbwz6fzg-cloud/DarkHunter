@@ -1,0 +1,73 @@
+# DarkHunter 自定义指纹规则示例 (P1-5 v3.0.1.x)
+#
+# 用途: 通过 --fingerprint-db /path/to/this.yaml 覆盖内置规则或添加自定义检测.
+# 优先级: YAML > 内置 (同名 framework name 走 YAML, 不会重复触发内置).
+#
+# Schema (顶层必须是 list, 每项一条规则):
+#   - name:        framework 名称 (必填, 用于 FOUND 后的 detail 字段)
+#     tags:        [TAG1, TAG2]  (可选, 用于 --tags 过滤; 缺省 = 跑全部)
+#     signals:     至少 2 条信号定义 (任一信号命中计 1; 至少 2 信号才报 FOUND)
+#       - path:    /admin/                  # HTTP 路径 (e.g. /admin/)
+#         contains: ["keyword1", "kw2"]     # 该路径响应 body 含任一关键字 (case-insensitive)
+#       - header:  Server                   # 响应头名 (实际走 body 反推, 因 _http_probe 不存 header)
+#         contains: ["nginx"]               # Server header 痕迹 (错误页 / favicon 等)
+#     version_regex: "version ([\\d.]+)"    # 可选, 从 body 提取版本号
+#
+# 完整字段示例 (覆盖):
+#   - name: HikVision
+#     tags: [IOT]
+#     signals:
+#       - path: /ISAPI/System/deviceInfo
+#         contains: ["Hikvision", "海康威视", "Web Version"]
+#       - path: /
+#         contains: ["Hikvision"]
+#     version_regex: "Web Version ([\\d.]+)"
+#
+# 缺 pyyaml 时整个 --fingerprint-db 走 logger.warning + 内置 (graceful).
+# YAML 解析失败 / 顶层不是 list 同样 logger.warning, 不阻断主流程.
+# YAML 文件不存在 -> scan_fingerprint.py 显式 sys.exit(2) (参数错).
+
+- name: HikVision
+  tags: [IOT]
+  signals:
+    - path: /ISAPI/System/deviceInfo
+      contains: ["Hikvision", "海康威视", "Web Version"]
+    - path: /
+      contains: ["Hikvision", "海康"]
+  version_regex: "Web Version ([\\d.]+)"
+
+- name: Grafana
+  tags: [MONITOR]
+  signals:
+    - path: /login
+      contains: ["Grafana", "grafana"]
+    - path: /
+      contains: ["Grafana", "grafana.com"]
+  version_regex: "Grafana v?([\\d.]+)"
+
+- name: Jenkins
+  tags: [MONITOR]
+  signals:
+    - path: /jenkins/
+      contains: ["Jenkins", "x-jenkins"]
+    - path: /scriptText
+      contains: ["Jenkins", "x-jenkins"]
+  version_regex: "Jenkins v?([\\d.]+)"
+
+- name: GitLab
+  tags: [MONITOR]
+  signals:
+    - path: /users/sign_in
+      contains: ["GitLab", "gitlab"]
+    - path: /
+      contains: ["GitLab", "gitlab.com"]
+  version_regex: "GitLab ([\\d.]+)"
+
+- name: Harbor
+  tags: [MONITOR]
+  signals:
+    - path: /api/v2.0/
+      contains: ["harbor", "Harbor"]
+    - path: /
+      contains: ["harbor", "Harbor"]
+  version_regex: "harbor ([\\d.]+)"

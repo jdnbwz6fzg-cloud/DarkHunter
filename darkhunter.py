@@ -110,6 +110,9 @@ def _run_subprocess(sub_name, sub_args, sub_map) -> int:
     :return: 子工具 main() 的退出码; 0 默认, ``SystemExit.code`` 为 int 时原样透传.
     """
     mod = importlib.import_module(sub_map[sub_name])
+    # Bug #24 (2026-07-01): line-buffer reconfigure 在 ``recon/__init__.py`` /
+    # ``brute/__init__.py`` 模块顶部 import 期执行 (覆盖 console_script 直接
+    # import 子工具的场景, dispatcher 路径下被包 import 顺带触发). 此处不重复.
     old_argv = sys.argv
     try:
         sys.argv = [old_argv[0]] + sub_args

@@ -1,0 +1,127 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/jobs/new.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: 新建任务表单 — 按 tool 元数据动态渲染输入控件.
+-->
+{% extends "base.html" %}
+{% block title %}新建任务 · {{ tool.name }} · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>新建任务</h1>
+    <div class="page-header-actions">
+        <a href="/" class="btn">← 返回首页</a>
+    </div>
+</div>
+
+{% if tool_warning %}
+<div class="banner banner-warning">
+    工具 <code>{{ tool_warning }}</code> 不在批次 1 注册表, 默认走 <code>scan-port</code>.
+</div>
+{% endif %}
+
+<form id="job-form"
+      hx-post="/api/v1/jobs"
+      hx-target="#job-form-result"
+      hx-swap="innerHTML"
+      hx-trigger="submit"
+      class="job-form">
+    <input type="hidden" name="tool" value="{{ tool.name }}">
+    <div class="form-tool-picker">
+        <label>工具:</label>
+        <div class="tool-pills">
+            {% for t in tools %}
+            <a href="/jobs/new?tool={{ t.name }}"
+               class="tool-pill {% if t.name == tool.name %}tool-pill-active{% endif %}">
+                {{ t.name }}
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+
+    <section class="form-tool-info">
+        <h2>{{ tool.name }}</h2>
+        <p class="tool-desc">{{ tool.description }}</p>
+    </section>
+
+    <section class="form-fields">
+        {% for p in tool.params %}
+        <div class="form-row">
+            <label for="param-{{ p.name }}">
+                <span class="param-name">-{{ p.name if p.name|length == 1 else '-' + p.name }}</span>
+                {% if p.required %}<span class="req">*</span>{% endif %}
+                <span class="param-help">{{ p.help }}</span>
+            </label>
+            {% if p.type == 'bool' %}
+            <div class="form-input-bool">
+                <input type="checkbox"
+                       id="param-{{ p.name }}"
+                       name="{{ p.name }}"
+                       value="true"
+                       {% if p.required %}required{% endif %}>
+                <span class="hint">(勾选 = true, 不勾选 = 不传)</span>
+            </div>
+            {% elif p.type == 'int' %}
+            <input type="number"
+                   id="param-{{ p.name }}"
+                   name="{{ p.name }}"
+                   {% if p.required %}required{% endif %}
+                   {% if p.default %}value="{{ p.default }}"{% endif %}>
+            {% elif p.type == 'list[str]' %}
+            <input type="text"
+                   id="param-{{ p.name }}"
+                   name="{{ p.name }}"
+                   placeholder="空格分隔多值, 例 -H 88.66 -p 22,80"
+                   {% if p.required %}required{% endif %}>
+            {% else %}
+            <input type="text"
+                   id="param-{{ p.name }}"
+                   name="{{ p.name }}"
+                   {% if p.required %}required{% endif %}
+                   {% if p.default %}value="{{ p.default }}"{% endif %}>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </section>
+
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primary">启动任务</button>
+        <a href="/jobs" class="btn">取消</a>
+    </div>
+
+    <div id="job-form-result" class="form-result"></div>
+</form>
+
+<script>
+// Bug #14 兜底: jobs_ws.js 拦 form submit 走 fetch 发 JSON,
+// 派发 'jobform:submitted' 自定义事件, 这里接管响应 (跳转详情 / 错误展示).
+document.body.addEventListener('jobform:submitted', function(evt) {
+    var detail = evt.detail || {};
+    var status = detail.status;
+    var body = detail.body || '';
+    var result = document.getElementById('job-form-result');
+    if (!result) return;
+    if (status === 201) {
+        try {
+            var obj = JSON.parse(body);
+            if (obj && obj.id) {
+                result.innerHTML = '<div class="alert alert-success">已创建任务, 跳转详情...</div>';
+                setTimeout(function() { location.href = '/jobs/' + obj.id; }, 400);
+                return;
+            }
+        } catch (e) { /* fall through */ }
+        result.innerHTML = '<div class="alert alert-error">201 但响应无 id: ' + body + '</div>';
+    } else if (status === 422 || status === 400) {
+        result.innerHTML = '<div class="alert alert-error">参数错误 (' + status + '): ' + body + '</div>';
+    } else if (status === 409) {
+        result.innerHTML = '<div class="alert alert-error">服务忙 (409): ' + body + '</div>';
+    } else if (status === 0) {
+        result.innerHTML = '<div class="alert alert-error">网络错误: ' + body + '</div>';
+    } else {
+        result.innerHTML = '<div class="alert alert-error">请求失败 (' + status + '): ' + body + '</div>';
+    }
+});
+</script>
+{% endblock %}

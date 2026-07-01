@@ -330,6 +330,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true",
                    help="显示 INFO 进度日志 (scan start / progress / scan complete). "
                         "默认隐藏, 只显示 [+] 命中行 + ERROR/WARNING")
+    # 断点恢复 (P1-4 v3.0.1.x): --resume / --state-output 走 helper.
+    from tools.scan_state import add_resume_args
+    add_resume_args(p)
     return p
 
 
@@ -348,6 +351,10 @@ def main():
     # Idempotent root logger handler attach (直接 ``-m recon.scan_subdomain`` 入口
     # 没有 dispatcher 的 logging_setup, logger.info 会被 silently dropped).
     _ensure_stderr_handler()
+
+    # 断点恢复: --resume / --state-output 冲突校验 + 父目录 pre-check.
+    from tools.scan_state import validate_resume_args
+    validate_resume_args(args)
 
     # 统一颜色开关: --no-color 或 NO_COLOR 环境变量 → 关闭
     if args.no_color or color.env_disables_color():
@@ -421,6 +428,10 @@ def main():
         format_hit=_format_hit,
         color_hits=not args.no_color,
         progress_every=progress_every,
+        # 断点恢复 (P1-4): 子域名字典大 (3000+), resume 价值高.
+        state_db=args.resume or args.state_output,
+        state_cli_name="scan-subdomain",
+        state_extra=(("tier", args.tier),),
     )
     # 落盘: 写格式化命中行, 每行一条 (与其它 scan_* 工具对齐;
     # 此前 scan-subdomain 也走 save_result 但没显式 try/except, 跟

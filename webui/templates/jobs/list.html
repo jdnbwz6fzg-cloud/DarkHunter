@@ -1,0 +1,84 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/jobs/list.html
+@Author  : darkhunter-team
+@Time    : 2026-07-01
+@脚本说明: 任务列表 — 表格 + status / tool 过滤 + 分页.
+-->
+{% extends "base.html" %}
+{% block title %}任务列表 · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>任务列表</h1>
+    <div class="page-header-actions">
+        <a href="/" class="btn">← 返回首页</a>
+    </div>
+</div>
+
+<form class="filter-bar" method="get" action="/jobs">
+    <label>
+        状态:
+        <select name="status">
+            <option value="">全部</option>
+            {% for s in statuses %}
+            <option value="{{ s }}" {% if s == status_filter %}selected{% endif %}>{{ s }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label>
+        工具:
+        <select name="tool">
+            <option value="">全部</option>
+            {% for t in tools %}
+            <option value="{{ t.name }}" {% if t.name == tool_filter %}selected{% endif %}>{{ t.name }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <button type="submit" class="btn btn-primary">过滤</button>
+    <a href="/jobs" class="btn">重置</a>
+</form>
+
+{% if jobs %}
+<table class="data-table">
+    <thead>
+        <tr>
+            <th>ID (短)</th>
+            <th>工具</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>完成时间</th>
+            <th>退出码</th>
+            <th>操作</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for j in jobs %}
+        <tr>
+            <td><code>{{ j.id[:8] }}</code></td>
+            <td>{{ j.tool }}</td>
+            <td><span class="status-badge status-{{ j.status }}">{{ j.status }}</span></td>
+            <td class="mono">{{ j.created_at }}</td>
+            <td class="mono">{{ j.finished_at }}</td>
+            <td class="mono">{{ j.exit_code if j.exit_code is not none else '-' }}</td>
+            <td><a href="/jobs/{{ j.id }}" class="btn btn-sm">详情</a></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
+<div class="pager">
+    {% if page > 1 %}
+    <a href="/jobs?status={{ status_filter }}&tool={{ tool_filter }}&page={{ page - 1 }}&size={{ size }}" class="btn">← 上一页</a>
+    {% endif %}
+    <span class="pager-info">第 {{ page }} 页 (每页 {{ size }})</span>
+    {% if jobs|length == size %}
+    <a href="/jobs?status={{ status_filter }}&tool={{ tool_filter }}&page={{ page + 1 }}&size={{ size }}" class="btn">下一页 →</a>
+    {% endif %}
+</div>
+{% else %}
+<div class="empty">
+    <p>暂无任务 — <a href="/">回到首页</a> 创建第一个任务</p>
+</div>
+{% endif %}
+{% endblock %}

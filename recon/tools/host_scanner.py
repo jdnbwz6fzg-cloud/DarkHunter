@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import socket
 import subprocess
+import sys
 from typing import Dict, List, Optional
 
 from tools.scan_result import ScanResult, ScanStatus
@@ -36,6 +38,59 @@ logger = logging.getLogger(__name__)
 DEFAULT_TCP_PORTS = (80, 443, 22, 3389, 8080, 8443, 21, 25, 3306)
 
 
+# Bug #18 fix (2026-07-01): Windows ping 输出含 GBK 中文 (e.g. "来自 ..." /
+# "Ping 统计信息"), 旧实现硬编码 encoding="utf-8" 会把中文字节解码成 �
+# 占位符, 进一步导致 output.lower() 拿不到 "destination host unreachable" /
+# "100% loss" 这些 ASCII 关键字, 整次扫描被 common.run_scan 当 protocol error
+# 累计满 max_errors 后 abort. 修复:
+#   1. 按平台选编码: Win 优先 oem codepage (CP936/CP950, ping 用 OEM 写控制台),
+#      fallback GBK 再 UTF-8; POSIX 走 UTF-8.
+#   2. ANSI 转义 (cprint 染过色) 先剥再 lower 比较关键字.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+def _decode_ping_bytes(raw: bytes) -> str:
+    """Decode ping stdout/stderr bytes in a cross-platform safe way.
+
+    Windows ping 走 oem codepage 写控制台 (CP936 简中 / CP950 繁中), subprocess
+    不重定向时 stdlib 默认用 cp1252 解会爆; 用 sys.stdout.encoding (实际 console
+    code page) 兜底. POSIX 系统 locale 通常是 UTF-8.
+    """
+    if not raw:
+        return ""
+    # 优先按 sys.stdout.encoding 解 (uiautomation / 调度器场景也匹配 console).
+    enc_try = []
+    if sys.stdout and getattr(sys.stdout, "encoding", None):
+        enc_try.append(sys.stdout.encoding)
+    if os.name == "nt":
+        # Windows 控制台 OEM codepage, ping 写这里
+        try:
+            import ctypes
+            cp = ctypes.windll.kernel32.GetConsoleOutputCP()
+            if cp:
+                enc_try.append(f"cp{cp}")
+        except Exception:
+            pass
+        enc_try.extend(["gbk", "cp936", "utf-8", "latin-1"])
+    else:
+        enc_try.extend(["utf-8", "latin-1"])
+    seen = set()
+    for enc in enc_try:
+        if not enc or enc.lower() in seen:
+            continue
+        seen.add(enc.lower())
+        try:
+            return raw.decode(enc, errors="replace")
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences (\\x1b[...m) from text."""
+    if not text:
+        return text
+    return _ANSI_RE.sub("", text)
+
+
 def _build_ping_args(host: str, timeout: float) -> list:
     """Build cross-platform ping command.
     - Windows: ping -n 1 -w <ms> <host>  (-w unit ms)
@@ -46,7 +101,7 @@ def _build_ping_args(host: str, timeout: float) -> list:
     return ["ping", "-c", "1", "-W", str(max(1, int(round(timeout)))), host]
 
 
-def _icmp_ping(host: str, timeout: float) -> ScanResult:
+def _icmp_ping(host: str, timeout: float, *, confirm: bool = True) -> ScanResult:
     """ICMP ping probe (uses system ping command, cross-platform).
 
     FOUND \u65f6 detail = "icmp" (\u4e0d\u88c5\u539f\u59cb ping \u8f93\u51fa\uff0c\u907f\u514d\u547d\u4e2d\u884c\u88c5\u4e0d\u4e0b)
@@ -60,13 +115,11 @@ def _icmp_ping(host: str, timeout: float) -> ScanResult:
     """
     args = _build_ping_args(host, timeout)
     try:
-        result = subprocess.run(
+        proc = subprocess.run(
             args,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout + 1,
-            encoding="utf-8",
-            errors="replace",
         )
     except subprocess.TimeoutExpired:
         return ScanResult(
@@ -87,7 +140,10 @@ def _icmp_ping(host: str, timeout: float) -> ScanResult:
             error_msg="socket ping failed: " + str(e),
         )
 
-    output = (result.stdout or "") + (result.stderr or "")
+    # Bug #18 fix (2026-07-01): 跨平台解码 (Win ping 写 GBK / OEM, POSIX UTF-8),
+    # 再剥 ANSI 让 lower 关键字匹配 "destination host unreachable" 等不被色码干扰.
+    raw = (proc.stdout or b"") + (proc.stderr or b"")
+    output = _strip_ansi(_decode_ping_bytes(raw))
     output_lower = output.lower()
     # Windows \u5728\u76ee\u6807\u4e0d\u53ef\u8fbe\u65f6\u4f1a\u56de ICMP \u9519\u8bef\u5305 (e.g.
     # "Destination host unreachable"), \u4f46 ping \u8fdb\u7a0b exit code = 0. \u8fd9\u91cc
@@ -98,19 +154,54 @@ def _icmp_ping(host: str, timeout: float) -> ScanResult:
         or "destination unreachable" in output_lower
         or "destination net unreachable" in output_lower
     )
-    if result.returncode == 0 and not has_unreachable_marker:
-        # \u771f\u6d3b: detail \u53ea\u8bb0\u6a21\u5f0f\u540d, \u4e0d\u88c5 ping \u8f93\u51fa
+    if proc.returncode == 0 and not has_unreachable_marker:
+        # Bug #23 \u4fee (2026-07-01): \u7b2c\u4e00\u6b21 exit 0 \u6807 FOUND, \u4f46\u5185\u7f51\u5927\u91cf
+        # \u5047\u9633\u6027 (ARP \u7f13\u5b58 / reflexive RST / NAT). confirm=True \u65f6
+        # \u518d ping \u4e00\u6b21; \u4e8c\u6b21\u975e FOUND \u2192 \u964d\u7ea7 UNREACHABLE (\u4e22\u5047\u9633\u6027).
+        # \u4e8c\u6b21 ping \u7528 confirm=False \u907f\u514d\u65e0\u9650\u9012\u5f52.
+        if confirm:
+            second = _icmp_ping(host, timeout, confirm=False)
+            if second.status is not ScanStatus.FOUND:
+                return ScanResult(
+                    status=ScanStatus.UNREACHABLE,
+                    target=host,
+                    error_msg=(
+                        "confirm-ping failed (1st FOUND, 2nd "
+                        + second.status.name + "): "
+                        + (second.error_msg or "")
+                    )[:200],
+                )
+        # \u771f\u6d3b (\u6216 confirm=False): detail \u53ea\u8bb0\u6a21\u5f0f\u540d, \u4e0d\u88c5 ping \u8f93\u51fa
         return ScanResult(
             status=ScanStatus.FOUND,
             target=host,
             detail="icmp",
         )
-    # Non-zero exit \u6216 unreachable \u6807\u8bb0: \u533a\u5206 UNREACHABLE vs ERROR
+    # Non-zero exit \u6216 unreachable \u6807\u8bb0: \u533a\u5206 UNREACHABLE vs ERROR.
+    # Bug #18 fix (2026-07-01): Windows ping \u5199 OEM cp936 \u65f6, "\u4e22\u5931" "\u8bf7\u6c42\u8d85\u65f6"
+    # \u7b49\u4e2d\u6587\u5173\u952e\u5b57\u89e3\u7801\u9519\u4f4d (\ufffd \u5360\u4f4d), \u65e7 marker "100% loss" / "unreachable"
+    # \u5168\u662f ASCII \u62ff\u4e0d\u5230. \u52a0 GBK \u89e3\u7801\u5f02\u5e38\u6001\u7684\u7279\u5f81\u4e32 (\u542b \ufffd \u4efb\u610f\u5b57\u7b26) \u515c\u5e95:
+    # \u51fa\u73b0 "100% " + \u89e3\u7801\u9519\u4f4d\u7247\u6bb5 + 1 (100%) \u2192 UNREACHABLE; "100% " + "\u4e22"
+    # \u4e5f\u515c\u5e95 (Linux/\u90e8\u5206 macOS \u4e2d\u6587 locale).
+    import re as _re
+    has_100pct = _re.search(r"100\s*%\s*([\ufffd\S]{0,6}\u4e22\u5931|\s*loss|\s*packet\s*loss|\s*packet\s*loss)", output_lower or "")
+    has_request_timeout = ("\u8bf7\u6c42\u8d85\u65f6" in output) or ("request timed out" in output_lower)
+    has_destination_unreachable = (
+        "destination host unreachable" in output_lower
+        or "destination net unreachable" in output_lower
+        or "\u76ee\u6807\u4e3b\u673a\u4e0d\u53ef\u8fbe" in output
+        or "\u76ee\u6807\u7f51\u7edc\u4e0d\u53ef\u8fbe" in output
+    )
     unreachable_markers = (
         "unreachable", "timed out", "100% packet loss", "100% loss",
         "transmit failed", "general failure",
     )
-    if any(m in output_lower for m in unreachable_markers):
+    if (
+        any(m in output_lower for m in unreachable_markers)
+        or has_100pct
+        or has_request_timeout
+        or has_destination_unreachable
+    ):
         return ScanResult(
             status=ScanStatus.UNREACHABLE,
             target=host,
@@ -119,7 +210,7 @@ def _icmp_ping(host: str, timeout: float) -> ScanResult:
     return ScanResult(
         status=ScanStatus.ERROR,
         target=host,
-        error_msg="ping exit code " + str(result.returncode) + ": " + output.strip()[:200],
+        error_msg="ping exit code " + str(proc.returncode) + ": " + output.strip()[:200],
     )
 
 
@@ -365,6 +456,8 @@ def try_host_alive(
     mode: str = "icmp",
     tcp_ports=DEFAULT_TCP_PORTS,
     iface: Optional[str] = None,
+    *,
+    confirm: bool = True,
 ) -> ScanResult:
     """Unified probe entry.
 
@@ -374,6 +467,10 @@ def try_host_alive(
         mode:      icmp / tcp / arp / auto
         tcp_ports: ports to try in tcp/auto mode
         iface:     arp 模式专用, 显式 NPF GUID / interface 名 (None = auto)
+        confirm:   icmp / auto 模式专用 — 第一次 ping exit 0 标 FOUND
+                   后, 是否再 ping 一次确认. 默认 True (用户验收批次
+                   1 加, 抗 ARP / NAT / RST 假阳性); False 走最大吞
+                   吐. tcp / arp 模式忽略此参数.
 
     Returns ScanResult with detail field:
       icmp          -> "icmp"
@@ -382,14 +479,14 @@ def try_host_alive(
       arp           -> "arp:{mac}"
     """
     if mode == "icmp":
-        return _icmp_ping(host, timeout)
+        return _icmp_ping(host, timeout, confirm=confirm)
     if mode == "tcp":
         return try_host_alive_tcp(host, tcp_ports, timeout)
     if mode == "arp":
         return try_host_alive_arp(host, timeout, iface=iface)
     if mode == "auto":
         # ICMP first; fall back to TCP on UNREACHABLE
-        r = _icmp_ping(host, timeout)
+        r = _icmp_ping(host, timeout, confirm=confirm)
         if r.status == ScanStatus.FOUND:
             return r
         if r.status == ScanStatus.UNREACHABLE:

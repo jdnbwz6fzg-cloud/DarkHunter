@@ -66,7 +66,12 @@ _LOCAL = (
     "udp_scanner",
     "unauth_probe",       # NEW v2.1.0 (2026-06-30 P0-1) 11 个未授权探测协议层
 )
-_SHARED = ("result_writer", "dict_loader", "redis_brute_io")
+_SHARED = (
+    "result_writer", "dict_loader", "redis_brute_io",
+    "scan_state",        # P1-4 v3.0.1.x: 断点恢复
+    "cve_match",         # scan_port / scan_fingerprint 调, 原本走 dispatcher
+                        # sys.path 注入; 补到 _SHARED 让直接 -m 也能跑.
+)
 _PREFIX = "recon.tools"
 
 def _parse_internal_deps(filepath, all_names):
