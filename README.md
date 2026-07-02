@@ -1,11 +1,11 @@
 ﻿# DarkHunter
 
 > **漏扫探测 + 弱口令爆破** 一体化安全工具集
-> 自写协议 + ThreadPool + per-worker jitter | 11 个 CLI | 统一调度入口
+> 自写协议 + ThreadPool + per-worker jitter | CLI v3.0.1 | 28 个子工具 | 统一调度入口
 
 [![Python](https://img.shields.io/badge/python-3.8%20%7C%203.10%20%7C%203.12-blue)]()
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)]()
-[![Version: 1.0.0](https://img.shields.io/badge/version-1.0.0-brightgreen)]()
+[![Version: 3.0.1](https://img.shields.io/badge/version-3.0.1-brightgreen)]()
 [![Status: Stable](https://img.shields.io/badge/status-stable-blue)]()
 
 > 警告: 本项目仅限**已获书面授权**的渗透测试、安全评估、CTF 比赛等合法场景使用。
@@ -13,8 +13,8 @@
 
 ## 特性
 
-- **零依赖探测** — `recon/*` 6 个工具全部走 Python 标准库 (socket / urllib / struct)
-- **手写协议爆破** — `brute/*` 5 个工具自写 MySQL v10 / Redis RESP2 / SSH (paramiko) / Web (urllib3) 协议 + 凭据横移
+- **零依赖探测** — `recon/*` 探测工具优先走 Python 标准库 (socket / urllib / struct)
+- **手写协议爆破** — `brute/*` 爆破工具复用自写 MySQL v10 / Redis RESP2 / SSH (paramiko) / Web (urllib3) 协议层
 - **服务指纹 + CVE 匹配** — scan-port 加 `--service` / `--cve` flag 抓 banner 查静态 CVE 表 (~200 条覆盖 14 常见服务/框架)
 - **Web 应用指纹** — `scan-fingerprint` 识别 RuoYi / WordPress / Spring Boot / ThinkPHP / Laravel / Struts2 / Drupal / Joomla / Tomcat 等 9 类框架
 - **凭据横移复用** — `brute-reuse` 把一个命中凭据自动投到目标网段所有支持端口 (ssh/mysql/redis/web)
@@ -22,7 +22,8 @@
 - **统一结果落盘** — `tools.result_writer` POSIX 0600 + Windows `icacls` 自动收紧 ACL
 - **统一 4 态语义** — FOUND/SUCCESS · NOT_FOUND/DENIED · UNREACHABLE · ERROR
 - **跨 Python 版本** — 3.8 / 3.10 / 3.12 双跑通过, 不依赖 3.10+ 语法
-- **统一调度入口** — `darkhunter` 命令一键列出/调度 12 个子工具
+- **统一调度入口** — `darkhunter` 命令一键列出/调度 28 个子工具
+- **WebUI 入口** — `darkhunter-webui` 启动本地 FastAPI 控制台, 复用 CLI 子工具能力
 
 ## 子工具一览
 
@@ -52,7 +53,7 @@ python -m venv venv
 
 ### 1. 安装依赖 (两种方式任选)
 
-**方式 A**: 可编辑安装 (推荐, 自动注册 12 个 console_script)
+**方式 A**: 可编辑安装 (推荐, 自动注册 28 个 CLI 子工具 + WebUI 入口)
 
 ```powershell
 pip install -e .
@@ -65,6 +66,7 @@ scan-port -H target.com --top 100 --service --cve
 scan-fingerprint -H target.com --cve
 web-brute -H target.com --port 8080
 brute-reuse --cred root:666888 --target 192.168.88.0/24 --ports 22,3306
+darkhunter-webui --host 127.0.0.1 --port 8765
 ```
 
 **方式 B**: 手动装依赖 (无需安装项目, 直接 `python darkhunter.py` 也能跑)
@@ -78,7 +80,7 @@ python darkhunter.py scan-host -H 192.168.88.0/24
 
 **通过统一入口 `darkhunter`** (任意目录):
 ```powershell
-darkhunter                              # 列出全部 12 个子工具
+darkhunter                              # 列出全部 28 个子工具
 darkhunter scan-host --help             # 查看 scan-host 参数
 darkhunter scan-host -H 192.168.88.0/24 -t 200 --output alive.txt
 darkhunter scan-fingerprint -H 192.168.88.66 --port 8080 --cve   # 识别 RuoYi + 查 CVE
@@ -86,6 +88,13 @@ darkhunter scan-port -H 192.168.88.66 -p 22,3306,6379 --service   # 抓 banner
 darkhunter web-brute -H target.com --port 8080 --path /login
 darkhunter brute-reuse --cred root:666888 --target 192.168.88.0/24 --ports 22,3306
 ```
+
+**启动 WebUI**:
+```powershell
+darkhunter-webui --host 127.0.0.1 --port 8765
+```
+
+然后在浏览器访问 `http://127.0.0.1:8765/`。如需简单鉴权, 增加 `--token <BearerToken>`。
 
 **通过独立子命令** (需 `pip install -e .`):
 ```powershell
@@ -111,11 +120,11 @@ DarkHunter/
 ├── README.md                 # 本文件
 ├── QUICKSTART.md             # 5 分钟速查表
 ├── LICENSE                   # MIT
-├── requirements.txt          # 运行依赖: paramiko + urllib3
+├── requirements.txt          # 运行依赖: paramiko + urllib3 + WebUI 依赖
 ├── requirements-dev.txt      # 开发依赖: pytest / flake8
 ├── .gitignore                # Python 标准 + 项目特定
 │
-├── recon/                    # 5 个探测 CLI
+├── recon/                    # 探测 CLI
 │   ├── __init__.py           # 触发 recon.tools 副作用注册
 │   ├── scan_host.py          # ICMP ping (console_script: scan-host)
 │   ├── scan_port.py          # TCP connect (console_script: scan-port)
@@ -132,7 +141,7 @@ DarkHunter/
 │       ├── ip2domain_scanner.py
 │       └── scan_result.py
 │
-├── brute/                    # 4 个爆破 CLI
+├── brute/                    # 爆破 CLI
 │   ├── __init__.py
 │   ├── mysql_brute.py        # 自写 v10 协议 (console_script: mysql-brute)
 │   ├── redis_brute.py        # 自写 RESP2 (console_script: redis-brute)
@@ -161,7 +170,7 @@ DarkHunter/
 │   ├── redis_brute_io.py     # Redis RESP 协议层封装
 │   └── _shared_loader.py     # 原始 shared-tools 机制 (参考)
 │
-├── wordlists/                # 内置字典 (12 个)
+├── wordlists/                # 内置字典
 │   ├── subdomains_top200.txt
 │   ├── subdomains_top1000.txt
 │   ├── subdomains_wydomain_3000.txt
@@ -205,7 +214,7 @@ darkhunter 修复:
 
 - **Python**: 3.8 / 3.10 / 3.12 (均已验证)
 - **平台**: Windows / Linux / macOS
-- **运行时依赖**: `paramiko>=3.0` (SSH) / `urllib3>=1.21` (HTTP)
+- **运行时依赖**: `paramiko>=3.0` (SSH) / `urllib3>=1.21` (HTTP) / `fastapi` + `uvicorn` + `jinja2` + `pydantic` (WebUI)
 - **可选依赖**: `ddddocr>=1.5` (验证码识别, 仅 `web-brute --vcode` 需要)
 
 ## 安全声明

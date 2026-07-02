@@ -89,11 +89,30 @@ packages = [
     "webui.services",
     "webui.ws",
     "webui.templates",
+    "wordlists",
+    "data",
+]
+
+[tool.setuptools.package-data]
+webui = [
+    "templates/*.html",
+    "templates/*/*.html",
+    "static/*.ico",
+    "static/css/*.css",
+    "static/img/*.svg",
+    "static/js/*.js",
+]
+wordlists = [
+    "*.dict",
+    "*.txt",
+]
+data = [
+    "cve_rules.json",
 ]
 
 # 排除无关文件 / 编辑器临时文件
 [tool.setuptools.exclude-package-data]
-"*" = ["test_*.txt", "test_*.log", "*.pin", "*.locked"]
+"*" = ["test_*.txt", "test_*.log", "*.pin", "*.locked", "_tmp*.txt"]
 
 # pytest 套件化 (v2.2.0 — P1-1 落地, v2.3.1 调优)
 # 双命名兼容: test_*.py (新写) + verify_*.py (历史直跑式)
@@ -121,6 +140,7 @@ markers = [
     "sniff: 抓包相关测试 (需要 scapy/npcap)",
     "vulnbox: 需要 Vulinbox 在线 (CI 不跑)",
     "skip_ci: CI 跳过 (本地工具依赖)",
+    "requires_target: 需要 192.168.88.66 真实靶机在线 (CI 不跑, 本地全跑)",
 ]
 
 [project.urls]  # Pytest-#20 fix: PyPI / GitHub 集成, 让 `pip show darkhunter` 看到链接
