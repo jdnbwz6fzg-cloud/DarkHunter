@@ -38,6 +38,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
+from tools.result_writer import tighten_file_permissions
+
 logger = logging.getLogger(__name__)
 
 # SQLite DDL (单表, 主键 scan_name + item). 在 open() 内部用 CREATE TABLE IF
@@ -145,12 +147,7 @@ def _open_db_with_perms(db_path: str) -> sqlite3.Connection:
         timeout=5.0,
     )
     if new_file:
-        try:
-            os.chmod(str(p), 0o600)
-        except OSError:
-            pass
-        if sys.platform == "win32":
-            _tighten_windows_acl(str(p))
+        tighten_file_permissions(str(p))
     return conn
 
 
