@@ -149,3 +149,6 @@ wordlists/upload_payloads.txt
 # 临时字典 / 调优残渣
 /wordlists/_tmp_*.txt
 /_t_valid_pwd.txt
+
+# 阶段性模块分支的本地隔离工作区，不进入版本库。
+/.worktrees/
