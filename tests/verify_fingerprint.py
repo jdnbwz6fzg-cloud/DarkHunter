@@ -16,9 +16,11 @@
 from __future__ import annotations
 import os
 import sys
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+from pathlib import Path
+from typing import Tuple
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 from recon.tools.fingerprint_scanner import try_fingerprint  # noqa: E402
 from recon.tools.scan_result import ScanStatus  # noqa: E402
 PRIMARY_TARGET = ("192.168.88.66", 8080, "http", "Woniusales")
@@ -64,7 +66,7 @@ def _check_network_reachable() -> bool:
         except Exception:
             continue
     return False
-def test_verify_fingerprint():
+def main() -> int:
     """验证主流程."""
     _print_section("verify_fingerprint — Web CMS / framework detection")
     print(f"Primary target: 192.168.88.66:8080 (RuoYi / woniusales)")
@@ -77,22 +79,28 @@ def test_verify_fingerprint():
           f"expected={expected!r}  -> {msg}")
     if matched:
         _print_section("Summary")
-        print("PASS (primary target matched RuoYi)")
+        print("PASS (primary target matched Woniusales)")
         return 0
     # 主目标失败, 跑 fallback (公网站点)
     print()
     print("Primary not reachable, checking network with public sites...")
     if _check_network_reachable():
         print("Network reachable -> SKIP (primary target offline, fingerprint logic OK)")
-        return 0
+        return 2
     _print_section("Summary")
     # 全失败 → 靶机和公网都不可达, SKIP (跟惯例对齐)
     print("All targets unreachable / no match -> offline / network issue, SKIP")
-    return 0
+    return 2
+
+
+def test_verify_fingerprint() -> None:
+    """Pytest entry: skip only when the target/network environment is unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("fingerprint target/network unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        test_verify_fingerprint()
-        sys.exit(0)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

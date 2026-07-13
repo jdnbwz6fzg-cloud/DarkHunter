@@ -21,7 +21,9 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -30,9 +32,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IS_WINDOWS = sys.platform.startswith("win")
@@ -111,20 +113,41 @@ def _kill_port(port: int) -> None:
             pass
 
 
-def _check_webui_ready() -> bool:
+def _check_webui_ready() -> int:
+    """Check WebUI imports and runtime dependencies.
+
+    :return: 0 importable, 1 project import failure, 2 missing dependency.
+    """
+    for module_name in ("fastapi", "pydantic", "uvicorn"):
+        if importlib.util.find_spec(module_name) is None:
+            print(f"  [skip] {module_name} 未安装")
+            return 2
     try:
         import webui  # noqa: F401
         from webui.models.tool import BATCH1_TOOLS  # noqa: F401
-        return True
+        return 0
     except ImportError as e:
-        print(f"  [skip] webui 导入失败: {e}")
-        return False
+        print(f"  FAIL: webui 导入失败: {e}")
+        return 1
 
 
-def test_verify_webui_form() -> int:
+def _check_console_script(cmd: str) -> bool:
+    """Return True when a console script is registered on PATH."""
+    return shutil.which(cmd) is not None
+
+
+def main() -> int:
+    """Main verify flow.
+
+    :return: 0 PASS, 1 FAIL, 2 SKIP.
+    """
     _print_section("verify_webui_form — Form/JSON bridge + scan-dir 字段对齐 (Round 5)")
 
-    if not _check_webui_ready():
+    ready_rc = _check_webui_ready()
+    if ready_rc != 0:
+        return ready_rc
+    if not _check_console_script("darkhunter-webui"):
+        print("  [skip] darkhunter-webui console_script 未注册 (pip install -e .)")
         return 2
 
     jobs_dir = PROJECT_ROOT / "data" / "verify_form_jobs"
@@ -260,10 +283,14 @@ def test_verify_webui_form() -> int:
     return 0
 
 
+def test_verify_webui_form() -> None:
+    """Pytest entry: skip only when WebUI form environment is unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("WebUI form environment unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        rc = test_verify_webui_form()
-        sys.exit(rc)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

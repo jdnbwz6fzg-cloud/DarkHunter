@@ -528,14 +528,32 @@ def main():
                     _ans = 'no'
                 if _ans.strip().lower() == 'yes':
                     cprint(
-                        f"[chain] --auto-pivot 确认执行, 调 {len(_creds_used)} 凭据 (实跑留 TODO): {_target}",
+                        f"[chain] --auto-pivot 确认执行, 调 {len(_creds_used)} 凭据: {_target}",
                         color='green',
                     )
                     log_chain_event(
                         '--auto-pivot', _target, _matched,
                         _creds_used, 'confirmed',
                     )
-                    # TODO: 实际调 web-brute (主 Agent 整合时实现)
+                    # P0-2 闭环 (v3.0.1.x Chain-#1): 派发 web-brute 子进程
+                    # 走 tools.chain_runner.dispatch_brute, 落 audit outcome (success / failed)
+                    try:
+                        from tools.chain_runner import dispatch_brute
+                        _dispatch = dispatch_brute(
+                            trigger_flag='--auto-pivot',
+                            target=_target,        # 已是 "host:port" 格式
+                            brute_module='web_brute',
+                            creds=_creds_used,
+                            extra_flags={'cms_name': _svc, 'version': _ver or ''},
+                        )
+                        cprint(
+                            f"[chain] --auto-pivot 派发 {_target} {_svc} ({_ver or '?'}) "
+                            f"-> web-brute outcome={_dispatch.outcome} rc={_dispatch.rc} "
+                            f"reason={_dispatch.reason}",
+                            color='green' if _dispatch.outcome == 'success' else 'yellow',
+                        )
+                    except Exception as _e:  # noqa: BLE001 — chain 派发失败不阻断主流程
+                        logger.debug(f"[chain] --auto-pivot dispatch_brute 失败 (不阻断): {_e}")
                 else:
                     cprint(f"[chain] 用户拒绝, 跳过爆破 ({_target})", color='yellow')
                     log_chain_event(

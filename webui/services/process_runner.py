@@ -303,9 +303,19 @@ def _is_error_line(line: str) -> bool:
 
     :param line: 单行内容.
     :return: True = 疑似 ERROR (计入 error_count).
+
+    Bug #26 修 (2026-07-01, 用户验收): 旧实现 ``"error" in low`` 会把
+    recon/common.py 的 progress 行 (``[*] progress: X/Y ... errors:N``) 误判
+    为 ERROR, 因为 token ``errors:0`` 子串含 "error". 实际 scan-host 自己
+    的 error_count 来自 run_scan 主循环的 ERROR / is_continuable 累计,
+    progress 行的 errors:N 是 INFO 状态报告, 不是真错. 修复: 跳过
+    progress 行, 只对真 [!]/error/warning 计数.
     """
     low = line.lower()
     if "[!]" in low or "error" in low:
+        # 排除 recon/common.py 的 progress 行 (含 "errors:0" 关键字会被误判).
+        if "progress:" in low:
+            return False
         return True
     if "unreachable" in low:
         # UNREACHABLE 不计入 error_count (开发规范 §2.5).

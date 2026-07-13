@@ -13,11 +13,32 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 from tools.result_writer import mask_credential
 
 from webui.models.result import ResultItem
+
+
+_SENSITIVE_LONG_ARGS = frozenset({
+    "password",  # Secret value passed after --password or in --password=...
+    "passwd",  # Common alias for password value.
+    "pwd",  # Common alias for password value.
+    "pass",  # Common alias for password value.
+    "token",  # Bearer/API token value.
+    "auth-token",  # Authentication token value.
+    "access-token",  # OAuth-style access token value.
+    "refresh-token",  # OAuth-style refresh token value.
+    "api-token",  # API token value.
+    "api-key",  # API key value.
+    "secret",  # Generic secret value.
+    "secret-key",  # Generic secret key value.
+    "client-secret",  # OAuth-style client secret value.
+})
+
+_SENSITIVE_SHORT_ARGS = frozenset({
+    "-PASS",  # Project brute tools password wordlist alias; intentionally not "-p".
+})
 
 
 def mask_result_evidence(item: ResultItem) -> ResultItem:
@@ -33,6 +54,31 @@ def mask_result_evidence(item: ResultItem) -> ResultItem:
     })
 
 
+def mask_argv(args: List[str]) -> List[str]:
+    """Mask sensitive CLI argv values for persisted/API/HTML/WS display only.
+
+    :param args: Original argv list used to launch the subprocess.
+    :return: New argv list with sensitive values masked; option names and non-secret
+        values are preserved so users can still diagnose job shape.
+    """
+    masked: List[str] = []
+    mask_next = False
+    for raw_arg in args:
+        arg = str(raw_arg)
+        if mask_next:
+            masked.append(mask_credential(arg))
+            mask_next = False
+            continue
+        inline = _mask_inline_secret_arg(arg)
+        if inline is not None:
+            masked.append(inline)
+            continue
+        masked.append(arg)
+        if _is_sensitive_arg_name(arg):
+            mask_next = True
+    return masked
+
+
 def _mask_field(value: Optional[str]) -> Optional[str]:
     """统一处理 None 与 str 两种情况 — mask_credential 接受 str, None 走原值.
 
@@ -42,3 +88,31 @@ def _mask_field(value: Optional[str]) -> Optional[str]:
     if value is None:
         return None
     return mask_credential(value)
+
+
+def _mask_inline_secret_arg(arg: str) -> Optional[str]:
+    """Mask ``--secret=value`` style argv tokens when the option name is sensitive.
+
+    :param arg: Single argv token.
+    :return: Masked token, or None when the token is not an inline sensitive option.
+    """
+    if not arg.startswith("--") or "=" not in arg:
+        return None
+    name, value = arg.split("=", 1)
+    if not _is_sensitive_arg_name(name):
+        return None
+    return f"{name}={mask_credential(value)}"
+
+
+def _is_sensitive_arg_name(arg: str) -> bool:
+    """Return whether an argv option name expects a secret value.
+
+    :param arg: Single argv token, usually an option name.
+    :return: True when the following value, or inline value, must be masked.
+    """
+    if arg in _SENSITIVE_SHORT_ARGS:
+        return True
+    if not arg.startswith("--"):
+        return False
+    name = arg[2:].split("=", 1)[0].replace("_", "-").lower()
+    return name in _SENSITIVE_LONG_ARGS

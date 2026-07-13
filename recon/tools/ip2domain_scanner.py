@@ -35,6 +35,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Dict, List, Optional, Set, Tuple
 
 from tools.scan_result import ScanResult, ScanStatus
 
@@ -59,7 +60,7 @@ _HACKERTARGET_TIMEOUT = 15.0
 VALID_SOURCES = ("ptr", "shodan", "crt", "hackertarget-neighbor")
 
 
-def _try_ptr(ip: str) -> tuple[list[str], str | None]:
+def _try_ptr(ip: str) -> Tuple[List[str], Optional[str]]:
     """Basic PTR query, returns (domain_list, error_msg)
 
     socket.gethostbyaddr returns (hostname, aliaslist, ipaddrlist):
@@ -82,8 +83,8 @@ def _try_ptr(ip: str) -> tuple[list[str], str | None]:
         return [], f"{type(e).__name__}: {e}"[:200]
 
     # Dedup + keep primary hostname first
-    seen: set[str] = set()
-    domains: list[str] = []
+    seen: Set[str] = set()
+    domains: List[str] = []
     for name in [primary, *aliases]:
         n = (name or "").strip().rstrip(".").lower()
         if n and n not in seen:
@@ -92,7 +93,7 @@ def _try_ptr(ip: str) -> tuple[list[str], str | None]:
     return domains, None
 
 
-def _try_crt(ip: str, timeout: float) -> tuple[list[str], str | None]:
+def _try_crt(ip: str, timeout: float) -> Tuple[List[str], Optional[str]]:
     """crt.sh cert-transparency log query, returns (domain_list, error_msg)"""
     url = _CRT_URL.format(ip=urllib.parse.quote(ip))
     req = urllib.request.Request(url, headers={"User-Agent": _CRT_UA})
@@ -118,12 +119,12 @@ def _try_crt(ip: str, timeout: float) -> tuple[list[str], str | None]:
 
     # Extract common_name + name_value (name_value is alt names, separated by
     # \n or ; in crt.sh JSON).
-    seen: set[str] = set()
-    domains: list[str] = []
+    seen: Set[str] = set()
+    domains: List[str] = []
     for r in records:
         if not isinstance(r, dict):
             continue
-        candidates: list[str] = []
+        candidates: List[str] = []
         cn = r.get("common_name")
         if isinstance(cn, str):
             candidates.append(cn)
@@ -142,7 +143,7 @@ def _try_crt(ip: str, timeout: float) -> tuple[list[str], str | None]:
     return domains, None
 
 
-def _try_shodan(ip: str, timeout: float) -> tuple[list[str], str | None]:
+def _try_shodan(ip: str, timeout: float) -> Tuple[List[str], Optional[str]]:
     """Shodan InternetDB 查询 (无 key), 返 IP 的 hostnames.
 
     2026-06-27 补: 原 scan_ip2domain 仅 PTR + crt, 国内 IP 命中率极低.
@@ -184,8 +185,8 @@ def _try_shodan(ip: str, timeout: float) -> tuple[list[str], str | None]:
     if not isinstance(hostnames, list):
         return [], "hostnames: not a list"
 
-    domains: list[str] = []
-    seen: set[str] = set()
+    domains: List[str] = []
+    seen: Set[str] = set()
     for h in hostnames:
         if not isinstance(h, str):
             continue
@@ -196,7 +197,7 @@ def _try_shodan(ip: str, timeout: float) -> tuple[list[str], str | None]:
     return domains, None
 
 
-def _try_hackertarget(ip: str, timeout: float) -> tuple[list[str], str | None]:
+def _try_hackertarget(ip: str, timeout: float) -> Tuple[List[str], Optional[str]]:
     """HackerTarget reverseiplookup (无 key), 返同 /24 邻居 IP 的反查域名.
 
     ⚠️ 重要语义警告: 这不是该 IP 自己的 PTR. 该 API 把 IP 当 BIND zone 起点,
@@ -227,8 +228,8 @@ def _try_hackertarget(ip: str, timeout: float) -> tuple[list[str], str | None]:
     if not body or body.lower() in ("no dns a records found", "error"):
         return [], None
 
-    domains: list[str] = []
-    seen: set[str] = set()
+    domains: List[str] = []
+    seen: Set[str] = set()
     for line in body.splitlines():
         d = line.strip().rstrip(".").lower()
         # 过滤 ip6.arpa / in-addr.arpa 反向域 (不是用户想要的域名)
@@ -243,7 +244,7 @@ def _try_hackertarget(ip: str, timeout: float) -> tuple[list[str], str | None]:
 def try_ip2domain(
     ip: str,
     timeout: float = 10.0,
-    sources: tuple = ("ptr",),  # tuple[str, ...] — kept as tuple for hashability
+    sources: tuple = ("ptr",),  # Tuple[str, ...] kept as tuple for hashability.
     use_crt: bool = False,      # 兼容旧 API: use_crt=True 等价于 sources += ("crt",)
 ) -> ScanResult:
     """IP -> domain reverse lookup (multi-source), returns ScanResult.
@@ -266,7 +267,7 @@ def try_ip2domain(
         src_list.append("crt")
 
     # Validate sources; 跳过未知 source 避免误传
-    normalized: list[str] = []
+    normalized: List[str] = []
     for s in src_list:
         s = (s or "").strip()
         if not s:
@@ -279,7 +280,7 @@ def try_ip2domain(
             )
 
     # 调用各 source (按调用顺序, 后续用于 detail 标签顺序)
-    results: dict[str, tuple[list[str], str | None]] = {}
+    results: Dict[str, Tuple[List[str], Optional[str]]] = {}
     for src in normalized:
         if src == "ptr":
             results["ptr"] = _try_ptr(ip)
@@ -291,9 +292,9 @@ def try_ip2domain(
             results["hackertarget-neighbor"] = _try_hackertarget(ip, timeout)
 
     # Merge dedup, 按调用顺序保留首次出现 (ptr > shodan > crt > hackertarget-neighbor)
-    merged: list[str] = []
-    seen: set[str] = set()
-    sources_with_hits: list[str] = []
+    merged: List[str] = []
+    seen: Set[str] = set()
+    sources_with_hits: List[str] = []
     for src in normalized:
         domains, _err = results.get(src, ([], None))
         if not domains:
@@ -319,8 +320,8 @@ def try_ip2domain(
     #
     # errs 存 raw 错误 (不带 source 前缀), _starts_with_any 才能命中前缀.
     # detail 错误信息另外加 source 标签便于排查.
-    errs: list[str] = []
-    errs_tagged: list[str] = []
+    errs: List[str] = []
+    errs_tagged: List[str] = []
     for src in normalized:
         _, err = results.get(src, ([], None))
         if err:

@@ -121,3 +121,79 @@ async def get_job(request: Request, job_id: str) -> JobResponse:
     if record is None:
         raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
     return JobResponse(**to_job_response(record))
+
+
+@router.delete(
+    "/jobs/{job_id}",
+    response_model=dict,
+    summary="取消任务 (P2 Cancel batch, subagent A)",
+)
+async def cancel_job(request: Request, job_id: str) -> dict:
+    """取消任务 (DELETE 触发 ``JobManager.stop`` 两阶段: CANCELLING → CANCELLED).
+
+    设计要点 (2026-07-01):
+        - 200 + ``{cancelled: true, job_id}`` 接受请求; 实际 SIGTERM→5s→SIGKILL
+          由 ``process_runner.stop`` 异步完成, WS ``/ws/jobs/{id}`` 推送
+          ``cancelling`` + ``cancelled`` 事件.
+        - 404 (id 不存在), 409 (已 SUCCESS / FAILED / TIMEOUT / CANCELLED).
+
+    :param request: FastAPI Request.
+    :param job_id: UUID4 hex.
+    :return: ``{"cancelled": true, "job_id": str}``.
+    :raises HTTPException:
+        - 404: job_id 不存在.
+        - 409: 任务已结束 (SUCCESS / FAILED / TIMEOUT / CANCELLED),
+          ``detail={"error": "job_already_finished", "job_id": str, "status": str}``.
+        - 409: ``JobManager.stop`` 返 ``False`` (内部异常),
+          ``detail={"error": "stop_failed", "job_id": str}``.
+        - 500: JobManager 未初始化 (lifespan 未挂).
+    """
+    manager = _get_manager(request)
+    record = manager.get(job_id)
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "job_not_found", "job_id": job_id},
+        )
+    if record.status in (
+        JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMEOUT, JobStatus.CANCELLED,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "job_already_finished",
+                "job_id": job_id,
+                "status": record.status.value if hasattr(record.status, "value") else str(record.status),
+            },
+        )
+    cancelled = await manager.stop(job_id)
+    if not cancelled:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "stop_failed", "job_id": job_id},
+        )
+    return {"cancelled": True, "job_id": job_id}
+
+
+@router.delete(
+    "/jobs",
+    response_model=dict,
+    summary="批量清空终态任务 (P2 UX batch, 2026-07-02)",
+)
+async def clear_terminal_jobs(request: Request) -> dict:
+    """批量删除终态任务 (SUCCESS / FAILED / TIMEOUT / CANCELLED), 保留运行中.
+
+    设计要点 (P2 UX batch, 2026-07-02):
+        - 走 ``JobManager.clear_terminal()`` 同步实现, 删 ``data/webui_jobs/<id>.{json,log,txt}`` 三件套.
+        - 不影响 PENDING / RUNNING / CANCELLING, 这三类任务的 asyncio.Task
+          在内存继续跑, WS / HTTP 列表仍可见.
+        - 删除计数返给前端, 用户看到 ``删除 N 个, 保留 M 个运行中`` 提示.
+
+    :param request: FastAPI Request.
+    :return: ``{"deleted": int, "kept_running": int}``.
+    :raises HTTPException:
+        - 500: JobManager 未初始化 (lifespan 未挂).
+    """
+    manager = _get_manager(request)
+    deleted, kept = manager.clear_terminal()
+    return {"deleted": deleted, "kept_running": kept}

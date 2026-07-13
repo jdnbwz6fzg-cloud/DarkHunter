@@ -21,17 +21,19 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
 import signal
+import shutil
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BATCH1_TOOL_NAMES = {"scan-host", "scan-port", "scan-fingerprint", "scan-dir"}
@@ -76,24 +78,33 @@ def _http_get(url: str, timeout: float = 5.0) -> tuple:
         return 0, f"EXC:{type(e).__name__}:{e}"
 
 
-def _check_webui_importable() -> bool:
+def _check_webui_importable() -> int:
+    """Check project WebUI imports.
+
+    :return: 0 importable, 1 project import failure.
+    """
     try:
         import webui  # noqa: F401
         import webui.app  # noqa: F401
         import webui.config  # noqa: F401
         import webui.models  # noqa: F401
-        return True
+        return 0
     except ImportError as e:
-        print(f"  [skip] webui 包未安装或导入失败: {e}")
-        return False
+        print(f"  FAIL: webui 包导入失败: {e}")
+        return 1
 
 
-def _check_fastapi_installed() -> bool:
-    try:
-        import fastapi  # noqa: F401
-        return True
-    except ImportError:
-        return False
+def _find_missing_webui_dependency() -> str:
+    """Return the first missing WebUI runtime dependency, or empty string."""
+    for module_name in ("fastapi", "pydantic", "uvicorn"):
+        if importlib.util.find_spec(module_name) is None:
+            return module_name
+    return ""
+
+
+def _check_console_script(cmd: str) -> bool:
+    """Return True when a console script is registered on PATH."""
+    return shutil.which(cmd) is not None
 
 
 def _kill_process(proc: subprocess.Popen) -> None:
@@ -113,16 +124,23 @@ def _kill_process(proc: subprocess.Popen) -> None:
             proc.wait(timeout=3)
 
 
-def test_verify_webui_startup() -> int:
-    """主验证流程 — 返回 0=PASS / 1=FAIL."""
+def main() -> int:
+    """Main verify flow.
+
+    :return: 0 PASS, 1 FAIL, 2 SKIP.
+    """
     _print_section("verify_webui_startup — darkhunter-webui 基础启动 (Round 1)")
 
     # 0. 前置检查
-    if not _check_fastapi_installed():
-        print("  [skip] fastapi 未装, 跳过 (pip install -e .)")
+    missing_dep = _find_missing_webui_dependency()
+    if missing_dep:
+        print(f"  [skip] {missing_dep} 未装, 跳过 (pip install -e .)")
         return 2
-    if not _check_webui_importable():
-        print("  [skip] webui 包导入失败, 跳过 (可能 agent-A 未完成)")
+    import_rc = _check_webui_importable()
+    if import_rc != 0:
+        return import_rc
+    if not _check_console_script("darkhunter-webui"):
+        print("  [skip] darkhunter-webui console_script 未注册 (pip install -e .)")
         return 2
 
     # 1. --help
@@ -233,13 +251,18 @@ def test_verify_webui_startup() -> int:
     return 0
 
 
+def test_verify_webui_startup() -> None:
+    """Pytest entry: skip only when WebUI runtime dependencies are unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("WebUI startup environment unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
     try:
-        rc = test_verify_webui_startup()
-        sys.exit(rc)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(main())
     except KeyboardInterrupt:
         print("\n[interrupted]")
         sys.exit(130)

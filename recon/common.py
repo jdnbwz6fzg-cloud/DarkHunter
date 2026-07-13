@@ -36,7 +36,7 @@ import random
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from setting import color as _color_module  # noqa: F401  re-export for color.enabled read in run_scan
 from setting.color import Colors, cprint
@@ -66,6 +66,7 @@ def run_scan(
     state_db: Optional[str] = None,
     state_cli_name: Optional[str] = None,
     state_extra: Optional[Sequence[Tuple[str, Any]]] = None,
+    max_runtime: Optional[float] = None,  # Bug #7 二轮: 总 wall-clock 上限 (秒), 到点 set stop_flag
 ) -> List[Tuple[Any, str]]:
     """Multi-threaded scan loop; returns FOUND list [(item, formatted_line), ...]
 
@@ -83,6 +84,10 @@ def run_scan(
                        用; state_db 非空时必填.
         state_extra: signature 额外键值对 (e.g. [("probe", "icmp")]),
                     state_db 非空时建议给 (影响 hit 集合的参数都加进去).
+        max_runtime: 总 wall-clock 上限 (秒, None=不启用). 到点时在主
+                     循环下一次 as_completed 触发时 set stop_flag, 已
+                     在飞 probe 继续跑完 (最坏等 --timeout, 跟 Ctrl+C
+                     路径一致). 旧调用方传 None 行为 0 变化 (向下兼容).
 
     Behavior:
         Ctrl+C (SIGINT / KeyboardInterrupt) → cancel pending futures via
@@ -134,16 +139,34 @@ def run_scan(
             time.sleep(random.uniform(0, delay))
         return probe(item, timeout)
 
-    logger.info(
-        f"scan start {scan_name} {total} items, threads:{threads}, "
-        f"timeout:{timeout}s (delay={delay})"
-    )
+    # Bug #25 修 (2026-07-01, webui 验收): scan-host 走 console_script (webui 子进程
+    # 路径) 没有 dispatcher 的 logging_setup, 默认 root logger = WARNING
+    # (scan_host.py:309-313 setLevel WARNING), logger.info 被 filter 掉, webui
+    # process_runner._parse_progress 永远找不到 "progress: X/Y" 行, on_progress
+    # 从未触发, JSON progress 永远 {0,0,0}, 详情页进度条卡 0%.
+    # 改: scan start / progress / scan complete 行走 print(stderr) 直接绕过
+    # logger filter, 跟 banner (cprint 直 stdout) 一致. --quiet 尊重: scan-host
+    # main() 调 logging.disable(CRITICAL) → manager.disable 提到 CRITICAL,
+    # 这三个 print 跳过即可.
+    if not _is_quiet():
+        print(
+            f"[*] scan start {scan_name} {total} items, threads:{threads}, "
+            f"timeout:{timeout}s (delay={delay})",
+            file=sys.stderr,
+        )
 
     found: List[Tuple[Any, str]] = []
     stop_flag = False
     completed = 0
     start_time = time.time()
     error_count = 0
+    # Bug #7 二轮: 总 wall-clock 上限. max_runtime=None 或 <=0 时不启用
+    # (走原行为, 0 变化). deadline 是 wall-clock 到点秒数, 主循环每次
+    # as_completed 触发时检查, 到点 set stop_flag, 已在飞 probe 继续跑
+    # (最坏等 --timeout), 跟 KeyboardInterrupt 路径行为一致.
+    deadline: Optional[float] = (
+        (start_time + max_runtime) if (max_runtime and max_runtime > 0) else None
+    )
 
     # === 断点恢复 (P1-4) ===
     # state_db 非空 + state_cli_name 非空时启用. 把 done items 从 items 里
@@ -205,6 +228,14 @@ def run_scan(
         future_to_item = {executor.submit(_bound, item): item for item in items}
         try:
             for future in as_completed(future_to_item):
+                # Bug #7 二轮: wall-clock 到点检查, 比 stop_flag 优先
+                # (即便 stop_flag 没被其它源 set, deadline 单独也能 abort).
+                if deadline is not None and time.time() >= deadline:
+                    logger.error(
+                        f"max-runtime {max_runtime}s reached, "
+                        f"abort scan ({scan_name})"
+                    )
+                    stop_flag = True
                 if stop_flag:
                     for f in future_to_item:
                         f.cancel()
@@ -292,10 +323,14 @@ def run_scan(
 
                 if progress_every > 0 and (completed % progress_every == 0 or completed == total):
                     elapsed = time.time() - start_time
-                    logger.info(
-                        f"progress: {completed}/{total}  elapsed {elapsed:.1f}s  "
-                        f"hits:{len(found)}  errors:{error_count}"
-                    )
+                    # Bug #25 (2026-07-01): print(stderr) 直走, 跟 scan start 一致,
+                    # 不依赖 root logger level, webui _RE_PROGRESS 必能匹配.
+                    if not _is_quiet():
+                        print(
+                            f"[*] progress: {completed}/{total}  elapsed {elapsed:.1f}s  "
+                            f"hits:{len(found)}  errors:{error_count}",
+                            file=sys.stderr,
+                        )
         except KeyboardInterrupt:
             # Ctrl+C 干净退出 (USAGE.md §9.7 修, 2026-06-27):
             #   1. cancel_futures=True 取消未起的 future, 不再塞新 probe 进队列
@@ -336,5 +371,18 @@ def run_scan(
         state_obj.close()
 
     if not found:
-        logger.info(f"scan complete, {scan_name} no hits")
+        # Bug #25 (2026-07-01): scan complete 也走 print(stderr) 跟 start/progress 对齐.
+        if not _is_quiet():
+            print(f"[*] scan complete, {scan_name} no hits", file=sys.stderr)
     return found
+
+
+def _is_quiet() -> bool:
+    """检测 ``--quiet`` 是否生效 (scan-host 等 CLI 调 ``logging.disable(CRITICAL)``).
+
+    :return: True = 全局 disable >= CRITICAL, 调用方应跳过非 logger 路径的 print.
+    """
+    try:
+        return logging.root.manager.disable >= logging.CRITICAL
+    except AttributeError:
+        return False

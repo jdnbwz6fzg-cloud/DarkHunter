@@ -15,11 +15,12 @@ Redis 期望要 "Redis" (有 auth 也要识别为 Redis 协议).
 from __future__ import annotations
 import os
 import sys
-from typing import Tuple
+from pathlib import Path
+from typing import List, Tuple
 # 让 ``python verify_service_detect.py`` 任何 CWD 都能 import
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 from recon.tools.service_detect import ServiceInfo, detect_service  # noqa: E402
 # 测试靶机 + 协议族预期
 TEST_TARGETS: Tuple[Tuple[str, int, str], ...] = (
@@ -35,7 +36,7 @@ def _print_section(title: str) -> None:
     print("=" * 60)
     print(f"  {title}")
     print("=" * 60)
-def test_verify_service_detect():
+def main() -> int:
     """验证主流程.
     :return: 0 全部命中 / 至少 3/4 (graceful degrade 允许);
              1 严重失败 (全部 UNREACHABLE + 0 hit).
@@ -45,7 +46,8 @@ def test_verify_service_detect():
     print(f"Protocol families: SSH / MySQL / Redis / HTTP")
     print(f"Expected hits: at least 3/4")
     print()
-    results: list = []
+    results: List[bool] = []
+    probed_count = 0
     for host, port, expected_service in TEST_TARGETS:
         info: ServiceInfo = detect_service(host, port, timeout=TIMEOUT)
         if not info.probed:
@@ -54,6 +56,7 @@ def test_verify_service_detect():
             results.append(False)
             continue
         actual = info.service or "unknown"
+        probed_count += 1
         match = actual.lower() == expected_service.lower()
         status = "PASS" if match else "FAIL"
         marker = "OK " if match else "!! "
@@ -63,28 +66,34 @@ def test_verify_service_detect():
         )
         results.append(match)
     hits = sum(1 for r in results if r)
-    total_probed = sum(1 for r in results if r)  # 命中的算, UNREACHABLE 不算
     _print_section("Summary")
     print(f"hits: {hits}/{len(TEST_TARGETS)}  (expected >= 3/4)")
     # 全部 UNREACHABLE → 靶机不可达, SKIP (exit 0, 跟惯例对齐)
-    if hits == 0 and len([r for r in results if r]) == 0 and not any(results):
+    if probed_count == 0:
         # 全部 UNREACHABLE: 所有 results 都是 False 且没 probed
         # 简化判定: 全 False 即认为靶机不可达
         print("All probes unreachable -> target offline, SKIP")
-        return 0
+        return 2
     if hits >= 3:
         print("PASS (>= 3/4)")
-        return
+        return 0
     if hits == 0:
         # 一个都没命中, 退化 (可能是靶机换了服务, 不视为硬失败)
         print("No hits, target may be down or services changed -> SKIP")
-        return
+        return 2
     # 部分命中但 < 3/4 → FAIL (pytest)
-    assert False, f"hits {hits}/{len(TEST_TARGETS)} < 3/4"
+    print(f"FAIL: hits {hits}/{len(TEST_TARGETS)} < 3/4")
+    return 1
+
+
+def test_verify_service_detect() -> None:
+    """Pytest entry: skip only when the real target is unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("service-detect target unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        test_verify_service_detect()
-        sys.exit(0)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

@@ -27,6 +27,7 @@ from fastapi.templating import Jinja2Templates
 from webui.models.job import JobStatus
 from webui.models.tool import BATCH1_TOOLS, ToolMetadata
 from webui.services.job_manager import JobManager
+from webui.services.credential_mask import mask_argv
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,11 @@ async def page_jobs(
         statuses=[s.value for s in JobStatus],
         page=page,
         size=size,
+        # 清空按钮显示控制 (P2 UX batch, 2026-07-02): 只在有终态任务时显示按钮,
+        # 避免用户点击 "清空" 后 0 删除的尴尬反馈. 走 JobManager.count_terminal()
+        # 公开方法, 走 in-memory 索引全量统计 (size 限制只影响分页, 不影响索引),
+        # 4 态过滤一次 O(N).
+        terminal_count=(manager.count_terminal() if manager is not None else 0),
     )
 
 
@@ -198,7 +204,7 @@ async def page_job_detail(request: Request, job_id: str) -> HTMLResponse:
     payload = {
         "id": record.id,
         "tool": record.tool,
-        "args": list(record.args),
+        "args": mask_argv(record.args),
         "status": record.status.value if hasattr(record.status, "value") else str(record.status),
         "created_at": _fmt_dt(record.created_at),
         "started_at": _fmt_dt(record.started_at),

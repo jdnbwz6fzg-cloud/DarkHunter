@@ -23,13 +23,15 @@ from pydantic import BaseModel, Field
 
 
 class JobStatus(str, Enum):
-    """任务生命周期 5 态 (扩展自 4 态 ScanStatus 加 PENDING / RUNNING).
+    """任务生命周期 7 态 (扩展自 5 态加 CANCELLING / CANCELLED).
 
     :cvar PENDING: 已创建, 子进程未启动.
     :cvar RUNNING: 子进程在跑, 正在流式推送 progress.
     :cvar SUCCESS: 退出码 0.
     :cvar FAILED: 退出码非 0 (含 130 = Ctrl+C 强杀).
     :cvar TIMEOUT: 超时强杀 (Phase 1 不实现, 留 P2).
+    :cvar CANCELLING: 已请求停止, 子进程 SIGTERM 中 (中间态).
+    :cvar CANCELLED: 子进程已 kill (用户主动取消).
     """
 
     PENDING = "PENDING"
@@ -37,6 +39,8 @@ class JobStatus(str, Enum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     TIMEOUT = "TIMEOUT"
+    CANCELLING = "CANCELLING"
+    CANCELLED = "CANCELLED"
 
 
 class JobCreate(BaseModel):

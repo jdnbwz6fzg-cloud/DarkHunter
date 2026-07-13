@@ -44,7 +44,10 @@
             <dd>共 {{ t.params|length }} 个参数</dd>
             {% endif %}
         </dl>
-        <a href="/jobs/new?tool={{ t.name }}" class="btn btn-primary">新建任务</a>
+        <a href="/jobs/new?tool={{ t.name }}" class="btn btn-primary">
+            <svg class="icon" aria-hidden="true"><use href="/static/img/icons.svg#icon-play"></use></svg>
+            新建任务
+        </a>
     </article>
     {% endfor %}
 </section>

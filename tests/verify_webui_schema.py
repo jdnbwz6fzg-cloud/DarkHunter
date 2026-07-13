@@ -10,7 +10,8 @@
     3. JobCreate: tool="scan-port" + args=["-H","88.66"] → 合法
     4. JobCreate: args 含非字符串 → ValidationError
     5. ScanStatus 枚举: FOUND/SUCCESS/NOT_FOUND/DENIED/UNREACHABLE/ERROR 6 值齐全
-    6. JobStatus 枚举: PENDING/RUNNING/SUCCESS/FAILED/TIMEOUT 5 值齐全
+    6. JobStatus 枚举: PENDING/RUNNING/SUCCESS/FAILED/TIMEOUT/CANCELLING/CANCELLED 7 值齐全
+       (2026-07-01 P2 batch 新增 CANCELLING + CANCELLED, A 改 stop() 两阶段接入)
     7. ResultItem: 默认值合法 (host="x", status=NOT_FOUND)
     8. ToolMetadata: 4 个 BATCH1_TOOLS 都有合法 name + params 列表非空
 退出码: 0 PASS / 1 FAIL / 2 SKIP (webui 包未导入)
@@ -21,11 +22,13 @@ from __future__ import annotations
 
 import os
 import sys
+import importlib.util
+from pathlib import Path
 from typing import List
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 
 def _print_section(title: str) -> None:
@@ -35,21 +38,25 @@ def _print_section(title: str) -> None:
     print("=" * 60)
 
 
-def _import_webui_models() -> bool:
-    """webui.models 全套导入 — 任一失败返 False (SKIP)."""
+def _import_webui_models() -> int:
+    """Check WebUI model imports.
+
+    :return: 0 importable, 1 project import failure, 2 missing environment dependency.
+    """
+    for module_name in ("fastapi", "pydantic"):
+        if importlib.util.find_spec(module_name) is None:
+            print(f"  [skip] {module_name} 未安装")
+            return 2
     try:
-        # 强制 fastapi / pydantic 已装
-        import fastapi  # noqa: F401
-        import pydantic  # noqa: F401
         from webui.models.job import (
             JobCreate, JobResponse, JobSummary, JobStatus, ProgressEvent,
         )
         from webui.models.result import ScanStatus, ResultItem
         from webui.models.tool import ToolMetadata, ToolParam, BATCH1_TOOLS
-        return True
+        return 0
     except ImportError as e:
-        print(f"  [skip] webui.models 导入失败: {e}")
-        return False
+        print(f"  FAIL: webui.models 导入失败: {e}")
+        return 1
 
 
 def _expect_validation_error(fn, label: str) -> bool:
@@ -68,12 +75,16 @@ def _expect_validation_error(fn, label: str) -> bool:
     return False
 
 
-def test_verify_webui_schema() -> int:
-    """主验证流程 — 返回 0=PASS / 1=FAIL."""
+def main() -> int:
+    """Main verify flow.
+
+    :return: 0 PASS, 1 FAIL, 2 SKIP.
+    """
     _print_section("verify_webui_schema — Pydantic schema + 枚举完整性 (Round 2)")
 
-    if not _import_webui_models():
-        return 2
+    import_rc = _import_webui_models()
+    if import_rc != 0:
+        return import_rc
 
     from pydantic import ValidationError
     from webui.models.job import (
@@ -130,9 +141,9 @@ def test_verify_webui_schema() -> int:
         return 1
     print(f"  OK: ScanStatus = {sorted(actual_scan)}")
 
-    # 6. JobStatus 5 值齐全
+    # 6. JobStatus 7 值齐全 (5 + 2026-07-01 P2 batch 加 CANCELLING + CANCELLED)
     print("\n[6/8] JobStatus 枚举值完整性")
-    expected_job = {"PENDING", "RUNNING", "SUCCESS", "FAILED", "TIMEOUT"}
+    expected_job = {"PENDING", "RUNNING", "SUCCESS", "FAILED", "TIMEOUT", "CANCELLING", "CANCELLED"}
     actual_job = {s.value for s in JobStatus}
     if actual_job != expected_job:
         print(f"  FAIL: JobStatus = {actual_job}, 期望 {expected_job}")
@@ -188,10 +199,14 @@ def test_verify_webui_schema() -> int:
     return 0
 
 
+def test_verify_webui_schema() -> None:
+    """Pytest entry: skip only when WebUI dependencies are unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("WebUI dependencies unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        rc = test_verify_webui_schema()
-        sys.exit(rc)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

@@ -78,7 +78,11 @@ def _decode_ping_bytes(raw: bytes) -> str:
             continue
         seen.add(enc.lower())
         try:
-            return raw.decode(enc, errors="replace")
+            # Bug fix 2026-07-01 (webui 验收发现): 旧版 errors="replace" 让 utf-8
+            # 把 GBK 字节替换成 后直接 return, 永远 fall through 不到 gbk / cp936.
+            # 改 errors="strict" 后 utf-8 解 GBK 字节会抛 UnicodeDecodeError,
+            # 真正逐个编码试, cp936 / gbk 解出原始中文 (正在 Ping...).
+            return raw.decode(enc, errors="strict")
         except (LookupError, UnicodeDecodeError):
             continue
     return raw.decode("utf-8", errors="replace")

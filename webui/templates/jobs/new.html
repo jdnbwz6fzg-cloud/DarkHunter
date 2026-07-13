@@ -94,6 +94,36 @@
     <div id="job-form-result" class="form-result"></div>
 </form>
 
+<style>
+/* 字段级 blur 校验 — invalid 红框 + 必填提示 (2026-07-01 v3.1 UX 增强) */
+.form-row input.invalid { border-color: var(--color-danger); }
+</style>
+
+<script>
+// 字段级 blur 校验 — 必填空 → 加 invalid + 必填提示 (2026-07-01 v3.1).
+document.querySelectorAll('#job-form input[required]').forEach(function(inp) {
+    inp.addEventListener('blur', function() {
+        if (!inp.value.trim()) {
+            inp.classList.add('invalid');
+            var helpId = inp.id + '-help';
+            if (!document.getElementById(helpId)) {
+                var help = document.createElement('div');
+                help.id = helpId;
+                help.className = 'param-help';
+                help.style.color = 'var(--color-danger)';
+                help.textContent = '必填';
+                inp.parentNode.appendChild(help);
+            }
+        } else {
+            inp.classList.remove('invalid');
+            var helpId = inp.id + '-help';
+            var help = document.getElementById(helpId);
+            if (help) help.remove();
+        }
+    });
+});
+</script>
+
 <script>
 // Bug #14 兜底: jobs_ws.js 拦 form submit 走 fetch 发 JSON,
 // 派发 'jobform:submitted' 自定义事件, 这里接管响应 (跳转详情 / 错误展示).

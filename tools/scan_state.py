@@ -19,13 +19,14 @@
     - detail 字段是 JSON 摘要 (e.g. {"banner": "Apache 2.4.49"}), 给
       report_generator 后续做"补全式"统计; 不强制存, 存啥由调用方决定.
     - 权限收紧同 tools/result_writer: POSIX 走 0o600, Windows 走
-      icacls /inheritance:r /grant:r 当前用户 R+W. 状态文件可能含命中
+      icacls /inheritance:r /grant:r 当前用户 Modify. 状态文件可能含命中
       IP / 端口, 也是侦察数据, 防泄.
     - 无新依赖: sqlite3 是 stdlib, 跨 Python 3.8/3.10/3.12 兼容.
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import logging
@@ -64,20 +65,26 @@ _VALID_STATUSES = {"FOUND", "NOT_FOUND", "UNREACHABLE", "ERROR"}
 
 
 def _tighten_windows_acl(filepath: str) -> None:
-    """NTFS 上把状态 db ACL 收紧为仅当前用户可读写 (跟 result_writer 同款).
+    """NTFS 上把状态 db ACL 收紧为仅当前用户可修改 (跟 result_writer 同款).
 
     POSIX 走 os.open(..., 0o600) 已生效; Windows 上 os.open 的 mode 参数
-    被静默忽略, 用 icacls 关掉继承并只授当前用户 R+W。
+    被静默忽略, 用 icacls 关掉继承并只授当前用户 Modify。使用 SID
+    避免中文用户名在 Windows codepage 下被 ``icacls`` 误解析。
 
     :param filepath: 状态 db 路径, 必须是已存在的文件.
     """
-    user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-    if not user:
+    principal = _current_windows_principal()
+    if not principal:
         return
-    cmd = ["icacls", filepath, "/inheritance:r", "/grant:r", f"{user}:(R,W)"]
+    cmd = ["icacls", filepath, "/inheritance:r", "/grant:r", f"{principal}:(M)"]
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=5
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
         )
         if result.returncode != 0:
             logger.debug(
@@ -86,6 +93,29 @@ def _tighten_windows_acl(filepath: str) -> None:
             )
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         logger.debug(f"icacls 不可用: {e}")
+
+
+def _current_windows_principal() -> str:
+    """返回可传给 ``icacls /grant`` 的当前 Windows 主体.
+
+    :return: 优先返回 ``*SID`` (避免中文用户名 codepage 乱码), 失败时回退用户名.
+    """
+    try:
+        result = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        if result.returncode == 0:
+            rows = list(csv.reader(result.stdout.splitlines()))
+            if rows and len(rows[0]) >= 2 and rows[0][1].startswith("S-"):
+                return "*" + rows[0][1]
+    except (csv.Error, FileNotFoundError, subprocess.TimeoutExpired) as e:
+        logger.debug(f"whoami SID 获取失败: {e}")
+    return os.environ.get("USERNAME") or os.environ.get("USER") or ""
 
 
 def _open_db_with_perms(db_path: str) -> sqlite3.Connection:

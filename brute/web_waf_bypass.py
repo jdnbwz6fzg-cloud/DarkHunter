@@ -351,14 +351,22 @@ def set_log_level(verbose: bool, quiet: bool) -> None:
 # ============================================================
 # 端口预检 (与 web_vuln_scan.precheck_target 完全对齐)
 # ============================================================
-def precheck_target(target: str) -> tuple:
+def precheck_target(target: str, skip_connect: bool = False) -> tuple:
     """预检 target 是否可达, 返回 (host, port).
 
+    ``--generate-only`` 只生成变体, 不应真的发网络请求; 该模式下允许跳过
+    connect precheck, 仅保留 URL 解析.
+
+    :param target: 目标 URL.
+    :param skip_connect: True 时只解析 host/port, 不做 connect 预检.
     :raises SystemExit: 1 (端口不通)
     """
     parsed = urlparse(target)
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if skip_connect:
+        logger.info(f"[+] generate-only 跳过端口预检 {host}:{port}")
+        return host, port
     try:
         from tools.net_utils import precheck_port
         ok = precheck_port(host, port, timeout=3.0)
@@ -791,11 +799,11 @@ def main(argv=None) -> int:
     validate_args(args)
 
     # 端口预检 (失败 sys.exit(1))
-    host, port = precheck_target(args.target)
+    host, port = precheck_target(args.target, skip_connect=args.generate_only)
 
     # WAF opt-in 探测 (延迟)
     probe_result = 0.0
-    if args.probe_rate_limit or args.waf_mode in ("auto", "probe"):
+    if (not args.generate_only) and (args.probe_rate_limit or args.waf_mode in ("auto", "probe")):
         target_full = _build_full_url(args.target, args.path, args.params)
         try:
             probe_result = _probe_rate_limit(host, port, target_full)
@@ -811,7 +819,7 @@ def main(argv=None) -> int:
         logger.warning(
             f"[WAF] 探测到 rate limit, 建议 delay={delay}s"
         )
-    elif args.waf_mode in ("auto", "probe"):
+    elif (not args.generate_only) and args.waf_mode in ("auto", "probe"):
         logger.info(f"[WAF] auto-detect 未发现 rate limit (fallback 无延迟)")
 
     # Banner (跟 web_vuln_scan 对齐) — M5: 走 cprint 防 GBK PowerShell UnicodeEncodeError

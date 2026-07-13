@@ -19,14 +19,15 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Tuple
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -72,22 +73,43 @@ def _print_section(title: str) -> None:
     print("=" * 60)
 
 
-def _check_darkhunter_installed() -> bool:
-    """darkhunter 顶层命令存在? 不存在返 False (SKIP)."""
-    r = subprocess.run(
-        ["darkhunter", "--help"],
-        capture_output=True, text=True, timeout=5,
-    )
-    return r.returncode == 0
+def _check_console_script(cmd: str) -> bool:
+    """Return True when a console script is registered on PATH."""
+    return shutil.which(cmd) is not None
 
 
-def test_verify_webui_regression() -> int:
+def _check_darkhunter_installed() -> int:
+    """Check darkhunter top-level console script.
+
+    :return: 0 available, 1 broken, 2 missing.
+    """
+    if not _check_console_script("darkhunter"):
+        return 2
+    try:
+        r = subprocess.run(
+            ["darkhunter", "--help"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except FileNotFoundError:
+        return 2
+    return 0 if r.returncode == 0 else 1
+
+
+def main() -> int:
+    """Main verify flow.
+
+    :return: 0 PASS, 1 FAIL, 2 SKIP.
+    """
     _print_section("verify_webui_regression — 28+1 console_script 0 回归 (Round 7)")
 
     # 0. 前置检查
-    if not _check_darkhunter_installed():
+    darkhunter_rc = _check_darkhunter_installed()
+    if darkhunter_rc == 2:
         print("  [skip] darkhunter 命令未注册 (pip install -e .)")
         return 2
+    if darkhunter_rc != 0:
+        print("  FAIL: darkhunter --help 退出非 0")
+        return 1
 
     passed = 0
     failed: List[Tuple[str, str]] = []
@@ -126,6 +148,9 @@ def test_verify_webui_regression() -> int:
     KNOWN_PRE_EXISTING_FAIL = {"report"}
     print(f"\n[3/8] {len(EXPECTED_CONSOLE_SCRIPTS)} 个 console_script 全部 --help")
     for cmd in EXPECTED_CONSOLE_SCRIPTS:
+        if not _check_console_script(cmd):
+            print(f"  [skip] {cmd} console_script 未注册 (pip install -e .)")
+            return 2
         r = subprocess.run([cmd, "--help"], capture_output=True, text=True, timeout=5)
         if r.returncode != 0:
             if cmd in KNOWN_PRE_EXISTING_FAIL:
@@ -209,10 +234,14 @@ def test_verify_webui_regression() -> int:
     return 0
 
 
+def test_verify_webui_regression() -> None:
+    """Pytest entry: skip only when console scripts are not registered."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("DarkHunter console scripts unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        rc = test_verify_webui_regression()
-        sys.exit(rc)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

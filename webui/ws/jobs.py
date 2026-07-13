@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from webui.auth import is_authorized
 from webui.config import WebUIConfig
 from webui.models.job import JobStatus
 from webui.services.job_manager import JobManager
@@ -46,6 +47,14 @@ async def ws_jobs_route(
     config: Optional[WebUIConfig] = getattr(
         websocket.app.state, "config", None,
     )
+    if not is_authorized(
+        websocket.headers,
+        websocket.cookies,
+        getattr(config, "auth_token", None),
+    ):
+        await websocket.close(code=1008)
+        return
+
     if manager is None:
         await websocket.close(code=1011)  # server error
         return
@@ -75,8 +84,10 @@ async def ws_jobs_route(
             try:
                 evt: Dict[str, Any] = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
-                # 检查任务是否结束 + 5s keepalive 到期
-                if record.status in (JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMEOUT):
+                # 检查任务是否结束 + 5s keepalive 到期 (CANCELLED 同 SUCCESS/FAILED/TIMEOUT)
+                if record.status in (
+                    JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMEOUT, JobStatus.CANCELLED,
+                ):
                     elapsed = (datetime.utcnow() - last_event_at).total_seconds()
                     if elapsed >= _DONE_KEEPALIVE_SECONDS:
                         break
@@ -84,8 +95,8 @@ async def ws_jobs_route(
 
             last_event_at = datetime.utcnow()
             await websocket.send_json(evt)
-            if evt.get("type") in ("done", "error"):
-                # done 之后只保持 5s
+            if evt.get("type") in ("done", "error", "cancelled"):
+                # done / error / cancelled 之后只保持 5s
                 last_event_at = datetime.utcnow()
     except WebSocketDisconnect:
         pass

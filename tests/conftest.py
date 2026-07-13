@@ -166,3 +166,31 @@ def skipif_no_pysmb():
         import pysmb  # noqa: F401
     except ImportError:
         pytest.skip("pysmb not installed (optional for smb brute)")
+
+
+@pytest.fixture(scope="session")
+def target_88_66_alive() -> bool:
+    """192.168.88.66 真实靶机是否在线 — 3/3 端口 (ssh/mysql/redis) 通则 yield.
+
+    v3.0.1.x Chain-#1/#2 e2e verify 用: 88.66 是项目长期基线靶机 (192.168.88.66,
+    内网 88 网段 88.66 是 v1.0.0 ~ v3.0.1 期间所有 verify_round_* 反复打的目标,
+    已知基线: MySQL root/root + Redis default/666888 + SSH 禁 root).
+
+    跟 vulinbox_alive 范式一致: 不可达直接 pytest.skip, CI 不挂.
+
+    :return: bool — True 在线, False 不在线 (test 应 skipif).
+    """
+    target_host = "192.168.88.66"
+    target_ports = [(22, "ssh"), (3306, "mysql"), (6379, "redis")]
+    try:
+        import socket
+        alive = 0
+        for port, _name in target_ports:
+            try:
+                with socket.create_connection((target_host, port), timeout=2):
+                    alive += 1
+            except (OSError, socket.timeout):
+                pass
+        return alive >= 2  # 3/3 全通最理想, 2/3 算可用 (某服务可能临时挂)
+    except Exception:  # noqa: BLE001 — 网络探测一律 fallback False
+        return False

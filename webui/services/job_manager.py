@@ -9,8 +9,8 @@
     - 内存索引 ``Dict[str, JobRecord]`` + JSON 文件持久化 ``cfg.jobs_dir_path/<id>.json``.
     - 并发上限走 ``asyncio.Semaphore(config.max_concurrent)``, 默认 3 (方案 §1.3 / §6.3).
     - 启动期 ``_load_existing()`` 把 PENDING / RUNNING 标 ``UNKNOWN`` (Phase 1 不做断点恢复).
-    - 不重写落盘 ACL, 状态文件用 plain ``tmp.replace`` 原子写; ``.log`` 行复用
-      ``tools.result_writer.save_result`` (POSIX 0600 + Windows icacls).
+    - Job JSON uses 0600 tmp write + ``replace`` and reuses result_writer
+      permission tightening; ``.log`` lines still reuse ``tools.result_writer.save_result``.
 """
 
 from __future__ import annotations
@@ -18,16 +18,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tools.result_writer import save_result
+from tools.result_writer import save_result, tighten_file_permissions
 
 from webui.config import WebUIConfig
 from webui.models.job import JobStatus
+from webui.services.credential_mask import mask_argv
 from webui.services.process_runner import ProcessRunner
 from webui.services.result_parser import parse_cli_line
 
@@ -77,7 +79,7 @@ class JobRecord:
         return {
             "id": self.id,
             "tool": self.tool,
-            "args": list(self.args),
+            "args": mask_argv(self.args),
             "status": self.status.value if isinstance(self.status, JobStatus) else self.status,
             "created_at": _iso(self.created_at),
             "started_at": _iso(self.started_at),
@@ -222,7 +224,18 @@ class JobManager:
         return items[start:start + size]
 
     async def stop(self, job_id: str) -> bool:
-        """终止任务.
+        """终止任务 (两阶段: CANCELLING → CANCELLED).
+
+        设计要点 (P2 Cancel batch, subagent A, 2026-07-01):
+            - 入口立刻翻 ``CANCELLING`` + 推 ``cancelling`` WS 帧 + 持久化, 让前端
+              在 SIGTERM 等待窗口内就能拿到状态.
+            - PENDING 任务走 ``task.cancel()`` 触发 ``CancelledError`` (B5._run),
+              翻 ``CANCELLED`` (R1 缓解, 即使 stop 路径异常最终落盘也是 CANCELLED).
+            - 调 ``_runner.stop()`` (SIGTERM → 5s → SIGKILL 升级链), 然后根据
+              exit_code (-15=SIGTERM / -9=SIGKILL) 翻 ``CANCELLED``.
+            - 不再硬翻 ``FAILED`` 也不硬写 ``exit_code=-1``; 留真实值 (来自
+              process_runner.stop) + WS 帧改用 ``"cancelled"`` event type (前端
+              jobs_ws.js 已支持).
 
         :param job_id: 任务 id.
         :return: True = 已发停止信号; False = 任务不存在 / 已结束.
@@ -230,26 +243,113 @@ class JobManager:
         record = self._jobs.get(job_id)
         if record is None:
             return False
-        if record.status in (JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMEOUT):
+        if record.status in (JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.TIMEOUT, JobStatus.CANCELLED):
             return False
-        # PENDING: 取消 asyncio.Task (子进程可能还没启动)
+        # PENDING: 取消 asyncio.Task (子进程可能还没启动); CancelledError 路径
+        # 在 _run 内仍会标 CANCELLED (与 stop 入口一致, R1 缓解最终盘).
         task = self._tasks.get(job_id)
         if record.status == JobStatus.PENDING and task is not None and not task.done():
             task.cancel()
+        # === 入口: 立刻翻 CANCELLING (中间态) + 推 WS + 持久化 ===
+        record.status = JobStatus.CANCELLING
+        record.finished_at = None
+        self._persist(record)
+        self._notify_subscribers(record, "cancelling", {"status": "CANCELLING"})
+        # === 真停子进程 (SIGTERM → 5s → SIGKILL 升级链; 捕异常保留旧风格) ===
+        stop_exit_code: Optional[int] = None
         if record.proc is not None:
             try:
-                await self._runner.stop(record.proc)
+                stop_exit_code = await self._runner.stop(record.proc)
             except Exception as e:
                 logger.debug("stop %s 子进程失败: %s: %s", job_id, type(e).__name__, e)
-        record.status = JobStatus.FAILED
+        # === 收尾: stop() 主动调用过 → 必翻终态 CANCELLED ===
+        # 设计 (2026-07-01 修订): stop 路径已经主动 kill 了子进程, 即便
+        # ``record.exit_code`` 是 None / 0 / 1 / -9 / -15 / 137 / 143 都
+        # 应翻 CANCELLED — 这是用户主动取消的语义, 跟子进程原本会 exit code
+        # 无关. 仅当 stop_exit_code == 0 (极少见, 子进程恰好在 stop 到达时
+        # 自然 SUCCESS 退出) 才保留原 status. 这是更强的契约.
+        if stop_exit_code == 0:
+            # 子进程在 stop 到达时正好自然 SUCCESS 退出 — 接受
+            pass
+        else:
+            record.status = JobStatus.CANCELLED
+            if stop_exit_code is not None:
+                record.exit_code = stop_exit_code
         record.finished_at = datetime.utcnow()
-        record.exit_code = record.exit_code if record.exit_code is not None else -1
         self._persist(record)
-        self._notify_subscribers(record, "done", {
+        self._notify_subscribers(record, "cancelled", {
             "exit_code": record.exit_code,
             "output_file": record.output_file,
         })
         return True
+
+    def count_terminal(self) -> int:
+        """统计终态任务数 (SUCCESS / FAILED / TIMEOUT / CANCELLED).
+
+        设计 (P2 UX batch, 2026-07-02): 列表页 /jobs 的清空按钮仅在有终态
+        任务时显示, 避免用户点击 "清空" 后 0 删除的尴尬反馈. 公开此方法
+        让模板渲染层调, 不必穿透 ``_jobs`` 私访.
+
+        :return: 终态任务总数 (按 in-memory 索引全量统计, 不分页).
+        """
+        terminal_states = (
+            JobStatus.SUCCESS,
+            JobStatus.FAILED,
+            JobStatus.TIMEOUT,
+            JobStatus.CANCELLED,
+        )
+        return sum(1 for r in self._jobs.values() if r.status in terminal_states)
+
+    def clear_terminal(self) -> "Tuple[int, int]":
+        """批量删除终态任务 (SUCCESS / FAILED / TIMEOUT / CANCELLED).
+
+        设计 (P2 UX batch, 2026-07-01):
+            - 只清终态, **保留** PENDING / RUNNING / CANCELLING (用户视角:
+              进行中的任务不能误删).
+            - 三件套文件全删: ``{id}.json`` (状态) + ``{id}.log`` (stdout tail)
+              + ``{id}.txt`` (结果落盘); 缺失文件静默跳过.
+            - ``_tasks`` 字典里终态任务的 asyncio.Task 应该都已 done, 跳过清理.
+            - 删后内存索引同步减一; 重新走 ``GET /api/v1/jobs`` 即见列表空.
+            - 同步操作, 无 async. 文件 IO 走 ``Path.unlink(missing_ok=True)`` (Python 3.8+).
+
+        :return: ``(deleted_count, kept_running_count)`` 元组.
+        """
+        terminal_states = (
+            JobStatus.SUCCESS,
+            JobStatus.FAILED,
+            JobStatus.TIMEOUT,
+            JobStatus.CANCELLED,
+        )
+        deleted = 0
+        kept = 0
+        jobs_dir = self._cfg.jobs_dir_path
+        # 收集待删 id (避免边迭代 dict 边删, RuntimeError: dictionary changed size during iteration)
+        to_delete: List[str] = []
+        for jid, record in list(self._jobs.items()):
+            if record.status in terminal_states:
+                to_delete.append(jid)
+            else:
+                kept += 1
+        for jid in to_delete:
+            record = self._jobs.pop(jid, None)
+            if record is None:
+                continue
+            # 三件套文件: json (状态) + log (stdout) + txt (结果)
+            for ext in (".json", ".log", ".txt"):
+                fp = jobs_dir / f"{record.id}{ext}"
+                try:
+                    fp.unlink(missing_ok=True)
+                except OSError as e:
+                    logger.debug(
+                        "clear_terminal 删 %s 失败: %s: %s",
+                        fp.name, type(e).__name__, e,
+                    )
+            deleted += 1
+        logger.info(
+            "clear_terminal: 删除 %d 个终态任务, 保留 %d 个运行中",
+            deleted, kept,
+        )
+        return deleted, kept
 
     # === WebSocket 订阅 ===
 
@@ -294,10 +394,17 @@ class JobManager:
                 await self._run_inner(record)
         except asyncio.CancelledError:
             logger.info("job %s 被取消 (PENDING 阶段)", record.id)
-            record.status = JobStatus.FAILED
+            # R1 缓解 (P2 Cancel batch, subagent A, 2026-07-01): stop 入口已翻
+            # CANCELLING, 即使 task.cancel 触发这里, 最终落盘也是 CANCELLED.
+            # 避免 PENDING 取消被前端误读为 FAILED.
+            record.status = JobStatus.CANCELLED
             record.finished_at = datetime.utcnow()
-            record.exit_code = -1
+            record.exit_code = record.exit_code if record.exit_code is not None else -1
             self._persist(record)
+            self._notify_subscribers(record, "cancelled", {
+                "exit_code": record.exit_code,
+                "output_file": record.output_file,
+            })
         except Exception as e:
             # Bug #13 兜底: 顶层异常仍标 FAILED (启动阶段真挂), 但要带
             # 详细 type+msg 给前端, 让用户区分 "子进程退出非零" 和 "调度异常".
@@ -399,8 +506,17 @@ class JobManager:
         )
 
         # === 收尾 ===
+        # 关键 (P2 Cancel batch, subagent A, 2026-07-01): 若 stop() 已经把
+        # 状态翻 CANCELLING / CANCELLED, 这里不要再覆盖成 SUCCESS / FAILED.
+        # 否则 stream 自然结束时会把 stop() 写的 CANCELLED 抢回去, 前端
+        # 看到状态从 CANCELLING → FAILED 抖动. R1 缓解的核心.
         record.exit_code = exit_code
         record.finished_at = datetime.utcnow()
+        if record.status in (JobStatus.CANCELLING, JobStatus.CANCELLED):
+            # stop() 已经在 stop 路径上把 status 翻 CANCELLED; 保留它.
+            # 仅同步 exit_code / finished_at.
+            self._persist(record)
+            return
         if exit_code == 0:
             record.status = JobStatus.SUCCESS
         else:
@@ -420,23 +536,35 @@ class JobManager:
         :return: 无.
         """
         path = self._cfg.jobs_dir_path / f"{record.id}.json"
-        tmp = path.with_suffix(".json.tmp")
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
         try:
-            tmp.write_text(
-                json.dumps(record.to_persisted_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            payload = json.dumps(record.to_persisted_dict(), ensure_ascii=False, indent=2)
+            if tmp.exists():
+                _tighten_job_json_permissions(tmp)
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                    f.write("\n")
+            except Exception:
+                os.close(fd)
+                raise
+            _tighten_job_json_permissions(tmp)
+            if path.exists():
+                _tighten_job_json_permissions(path)
             tmp.replace(path)
+            _tighten_job_json_permissions(path)
         except OSError as e:
             logger.error(
                 "持久化失败 %s: %s: %s", record.id, type(e).__name__, e,
             )
 
     def _load_existing(self) -> None:
-        """启动期: 扫 jobs_dir/*.json, 把 PENDING/RUNNING 标 ``FAILED`` (Phase 1 不做断点恢复).
+        """启动期: 扫 jobs_dir/*.json, 把 PENDING/RUNNING 标 ``CANCELLED`` (Phase 1 不做断点恢复).
 
         设计: 不向 JobStatus 加 UNKNOWN (会破坏 agent-A 的 enum 契约), 把孤儿
-        任务标 FAILED + exit_code=-1 + finished_at=now, 由前端按 status 字段渲染.
+        任务标 ``CANCELLED`` + exit_code=-1 + finished_at=now, 由前端按 status 字段渲染.
+        WebUI 重启 = 用户视角的"主动取消" (D8), 标 CANCELLED 比 FAILED 更准确.
         加载时同时填入 ``self._jobs`` 内存索引, 让 ``GET /api/v1/jobs/{id}`` 命中.
 
         :return: 无.
@@ -455,22 +583,21 @@ class JobManager:
                 status_enum = JobStatus(status_raw)
             except ValueError:
                 continue
-            # 孤儿标记
+            raw_changed = _mask_persisted_job_args(raw)
+            # 孤儿标记 (D8: webui 重启 = 用户主动取消)
             if status_enum in (JobStatus.PENDING, JobStatus.RUNNING):
-                raw["status"] = JobStatus.FAILED.value
+                raw["status"] = JobStatus.CANCELLED.value
                 raw["finished_at"] = _iso(datetime.utcnow())
                 raw["exit_code"] = -1
-                try:
-                    path.write_text(
-                        json.dumps(raw, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
-                except OSError as e:
-                    logger.debug("orphan 标记失败 %s: %s: %s", path.name, type(e).__name__, e)
+                raw_changed = True
             # 装入内存索引
             record = _record_from_persisted(raw)
             if record is not None:
                 self._jobs[record.id] = record
+                if raw_changed:
+                    self._persist(record)
+                else:
+                    _tighten_job_json_permissions(path)
 
     def _notify_subscribers(
         self,
@@ -518,6 +645,37 @@ _ALLOWED_TOOLS = frozenset({
 
 
 # === 工具: 时间戳序列化 ===
+
+def _mask_persisted_job_args(raw: Dict[str, Any]) -> bool:
+    """Mask legacy persisted argv values in a loaded job JSON dict.
+
+    :param raw: Loaded job JSON dictionary.
+    :return: True when ``raw`` was changed and should be written back.
+    """
+    args = raw.get("args")
+    if not isinstance(args, list):
+        return False
+    masked = mask_argv([str(a) for a in args])
+    if args == masked:
+        return False
+    raw["args"] = masked
+    return True
+
+
+def _tighten_job_json_permissions(path: Path) -> None:
+    """Best-effort permission tightening for persisted job JSON files.
+
+    :param path: Job JSON or temporary JSON path.
+    :return: None.
+    """
+    try:
+        tighten_file_permissions(str(path))
+    except OSError as e:
+        logger.debug(
+            "job JSON permission tighten failed %s: %s: %s",
+            path.name, type(e).__name__, e,
+        )
+
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
     """datetime → ISO 8601 str; ``None`` 透传.

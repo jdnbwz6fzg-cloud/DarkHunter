@@ -1,0 +1,41 @@
+<!--
+@Project : DarkHunter
+@File    : webui/templates/login.html
+@Author  : darkhunter-team
+@Time    : 2026-07-03
+@脚本说明: WebUI Token 登录页.
+-->
+{% extends "base.html" %}
+{% block title %}登录 · DarkHunter WebUI{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>登录</h1>
+</div>
+
+{% if error %}
+<div class="alert alert-error">
+    {{ error }}
+</div>
+{% endif %}
+
+<form method="post" action="/login" class="job-form">
+    <input type="hidden" name="next" value="{{ next_path }}">
+    <div class="form-fields">
+        <div class="form-row">
+            <label for="token">
+                <span class="param-name">token</span>
+            </label>
+            <input type="password"
+                   id="token"
+                   name="token"
+                   autocomplete="current-password"
+                   required
+                   autofocus>
+        </div>
+    </div>
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primary">登录</button>
+    </div>
+</form>
+{% endblock %}

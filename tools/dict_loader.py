@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from typing import List, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ WORDLISTS_DIR = PROJECT_ROOT / "wordlists"
 # ============================================================
 # 通用工具:行规范化(去空/去重/保序)
 # ============================================================
-def _clean_lines(lines: list[str]) -> list[str]:
+def _clean_lines(lines: List[str]) -> List[str]:
     """去空行 / 去首尾空白 / 去重保序"""
     return list(dict.fromkeys(
         ln.strip() for ln in lines if ln and ln.strip()
@@ -40,7 +41,7 @@ def _clean_lines(lines: list[str]) -> list[str]:
 # ============================================================
 # 通用 load_lines(R4 — 4 个 brute 的 load_file/load_passwords 统一用它)
 # ============================================================
-def load_lines(path: str | Path, *, keep_empty: bool = False) -> list[str]:
+def load_lines(path: Union[str, Path], *, keep_empty: bool = False) -> List[str]:
     """通用"每行一条"加载器(R4 — 替代 4 个 *_brute.py 里的 load_file/load_passwords)
 
     - 去空行 / 去重 / 保序
@@ -77,7 +78,7 @@ def load_lines(path: str | Path, *, keep_empty: bool = False) -> list[str]:
 _PORT_TOKEN = re.compile(r"^(\d+)(?:\s*-\s*(\d+))?$")
 
 
-def _parse_port_token(token: str) -> list[int]:
+def _parse_port_token(token: str) -> List[int]:
     """解析 "80" / "1-1024" / "3 - 4" 这样的单个 token"""
     m = _PORT_TOKEN.match(token.strip())
     if not m:
@@ -88,7 +89,7 @@ def _parse_port_token(token: str) -> list[int]:
     return list(range(start, end + 1))
 
 
-def _extract_port_tokens(line: str) -> list[str]:
+def _extract_port_tokens(line: str) -> List[str]:
     """从一行里抽出"可能是端口"的 token 序列
     - 跳过注释 (# 开头)
     - 跳过服务名前缀(如 "Java RMI: 1090,1098,..." 取 ":" 后半截)
@@ -105,7 +106,7 @@ def _extract_port_tokens(line: str) -> list[str]:
     return [t for t in tokens if t]
 
 
-def load_ports(path: str | Path) -> list[int]:
+def load_ports(path: Union[str, Path]) -> List[int]:
     """通用端口列表解析(去重保序,只保留 1-65535)
 
     支持格式:
@@ -126,7 +127,7 @@ def load_ports(path: str | Path) -> list[int]:
         raise FileNotFoundError(p)
 
     raw = p.read_text(encoding="utf-8-sig", errors="replace")
-    out: list[int] = []
+    out: List[int] = []
     for line in raw.splitlines():
         if not line.strip():
             continue
@@ -140,7 +141,7 @@ def load_ports(path: str | Path) -> list[int]:
 # ============================================================
 # 子域名前缀(逐行)
 # ============================================================
-def load_subdomains(path: str | Path) -> list[str]:
+def load_subdomains(path: Union[str, Path]) -> List[str]:
     """子域名前缀(每行一个,如 "www" / "admin" / "api")
 
     - 去空 / 去重 / 保序
@@ -164,7 +165,7 @@ def load_subdomains(path: str | Path) -> list[str]:
 # ============================================================
 # 目录路径(逐行)
 # ============================================================
-def load_dirs(path: str | Path) -> list[str]:
+def load_dirs(path: Union[str, Path]) -> List[str]:
     """目录路径(每行一个,如 "/admin" / "/wp-login.php")
 
     - 去空 / 去重 / 保序
@@ -181,7 +182,7 @@ def load_dirs(path: str | Path) -> list[str]:
         logger.error(f"目录字典不存在: {p}")
         raise FileNotFoundError(p)
     raw = p.read_text(encoding="utf-8-sig", errors="replace")
-    out: list[str] = []
+    out: List[str] = []
     for ln in _clean_lines(raw.splitlines()):
         # 去尾部空白(tab / 空格)
         ln = ln.rstrip()
@@ -276,7 +277,7 @@ PATH_NUCLEI_SEVERITY = WORDLISTS_DIR / "nuclei_severity.txt"      # 5 行 (criti
 # ============================================================
 # TSV 凭据加载 (Phase 1, 8 个 user<TAB>pass 字典共用)
 # ============================================================
-def load_user_pass_tsv(path: str | Path) -> list[tuple[str, str]]:
+def load_user_pass_tsv(path: Union[str, Path]) -> List[Tuple[str, str]]:
     """TSV 凭据加载 (user<TAB>pass), Phase 1 内网爆破字典专用.
 
     返回 [(user, password), ...] 列表:
@@ -292,7 +293,7 @@ def load_user_pass_tsv(path: str | Path) -> list[tuple[str, str]]:
     if not p.is_file():
         raise FileNotFoundError(p)
     raw = p.read_text(encoding="utf-8-sig", errors="replace")
-    out: list[tuple[str, str]] = []
+    out: List[Tuple[str, str]] = []
     for line in raw.splitlines():
         line = line.rstrip()
         if not line or line.lstrip().startswith("#"):
@@ -312,7 +313,7 @@ def load_user_pass_tsv(path: str | Path) -> list[tuple[str, str]]:
 # ============================================================
 # Payload 字典加载 (v1.2.0 web_vuln_scan 12 个 utils 共用)
 # ============================================================
-def load_payload_list(path: str | Path) -> list[str]:
+def load_payload_list(path: Union[str, Path]) -> List[str]:
     """Payload 字典加载 (单列, 空行 / # 开头跳过).
 
     与 load_lines 的区别:
@@ -326,7 +327,7 @@ def load_payload_list(path: str | Path) -> list[str]:
     if not p.is_file():
         raise FileNotFoundError(p)
     raw = p.read_text(encoding="utf-8-sig", errors="replace")
-    out = []
+    out: List[str] = []
     for line in raw.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):

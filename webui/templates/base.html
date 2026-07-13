@@ -11,14 +11,20 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=1024">
     <title>{% block title %}DarkHunter WebUI{% endblock %}</title>
+    <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <link rel="stylesheet" href="/static/css/main.css">
     <script src="/static/js/htmx.min.js" defer></script>
     <script src="/static/js/jobs_ws.js" defer></script>
 </head>
 <body>
+    <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
+    <div id="loading-overlay" hidden><span class="spinner spinner-lg"></span></div>
     <header class="topbar">
         <div class="topbar-inner">
-            <a href="/" class="brand">DarkHunter <span class="brand-version">WebUI</span></a>
+            <a href="/" class="brand">
+                <img src="/static/img/logo.svg" alt="" class="brand-logo">
+                DarkHunter <span class="brand-version">WebUI</span>
+            </a>
             <nav class="topnav">
                 <a href="/">首页</a>
                 <a href="/jobs">任务</a>

@@ -15,12 +15,13 @@ import tempfile
 import time
 from pathlib import Path
 # 让脚本能从 D:\Woniu\DarkHunter 直接 import
-_PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 PASS = "[+]"
 FAIL = "[-]"
 SKIP = "[~]"
+_E2E_SKIPPED = False  # 真实靶机不可达时标记脚本级 SKIP, 不伪装成 PASS.
 def _section(title: str) -> None:
     print()
     print("=" * 60)
@@ -228,6 +229,7 @@ def test_e2e() -> int:
     - 88.66 不可达: skip + exit 0 (不算 fail)
     """
     _section("4. 端到端 (88.66 不可达降级)")
+    global _E2E_SKIPPED
     failures = 0
     import subprocess
     env = os.environ.copy()
@@ -245,6 +247,7 @@ def test_e2e() -> int:
             continue
     if not reachable:
         _skip("192.168.88.66 不可达 -> SKIP e2e (按方案降级, 不算 fail)")
+        _E2E_SKIPPED = True
         return failures
     # 4.2 88.66 可达, 跑横移
     _ok("192.168.88.66 至少 1 端口可达, 跑 e2e")
@@ -353,7 +356,12 @@ def test_exit_codes() -> int:
         failures += 1
     return failures
 def main() -> int:
-    """Run all 5 verify groups, return total failures (0 = pass)."""
+    """Run all 5 verify groups.
+
+    :return: 0 PASS, 1 FAIL, 2 SKIP (real target unavailable).
+    """
+    global _E2E_SKIPPED
+    _E2E_SKIPPED = False
     print("=" * 60)
     print("  brute-reuse verify suite")
     print(f"  time: {time.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -365,7 +373,6 @@ def main() -> int:
     f4 = test_e2e()
     f5 = test_exit_codes()
     total = f1 + f2 + f3 + f4 + f5
-    assert total == 0, f"{total} 个 case 失败"
     _section("总结")
     print(f"  parse_cred_args     : {f1} fail")
     print(f"  load_creds_from_file: {f2} fail")
@@ -374,6 +381,10 @@ def main() -> int:
     print(f"  exit_codes          : {f5} fail")
     print(f"  ----------------------------------------")
     print(f"  TOTAL               : {total} fail")
+    if total == 0 and _E2E_SKIPPED:
+        print()
+        print(f"  {SKIP} core checks pass; e2e target unavailable")
+        return 2
     if total == 0:
         print()
         print(f"  {PASS} ALL PASS")
@@ -381,10 +392,14 @@ def main() -> int:
     print()
     print(f"  {FAIL} {total} 个 case 失败")
     return 1
+def test_verify_brute_reuse() -> None:
+    """Pytest entry: assert direct-run main contract."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("brute-reuse e2e target unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        test_verify_brute_reuse()
-        sys.exit(0)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

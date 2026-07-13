@@ -24,12 +24,14 @@
 """
 from __future__ import annotations
 
+import argparse
 import html
 import json
 import logging
 import os
 import re  # v2.3.0 codereview B-026: 选择性遮蔽 password token
 import string
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
@@ -987,3 +989,111 @@ def generate_report(results_dir: Path,
         f"({len(content)} bytes)"
     )
     return output_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """构造 ``report`` CLI 参数解析器.
+
+    :return: ``argparse.ArgumentParser`` 实例.
+    """
+    parser = argparse.ArgumentParser(
+        prog="report",
+        description="DarkHunter 报告生成器 (汇总 results/*.txt 为 HTML/JSON/MD)",
+    )
+    parser.add_argument(
+        "--results-dir",
+        default="./results",
+        help="扫描结果目录 (默认 ./results, 读取 *.txt 落盘)",
+    )
+    parser.add_argument(
+        "-f",
+        "--format",
+        choices=["html", "json", "md"],
+        default="html",
+        help="报告格式 (默认 html)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="输出路径 (默认 <results-dir>/darkhunter_report_<ts>.<fmt>)",
+    )
+    parser.add_argument(
+        "--target-range",
+        default="N/A",
+        help="元信息: 目标范围 (默认 N/A)",
+    )
+    parser.add_argument(
+        "--operator",
+        default=None,
+        help="元信息: 操作员 (默认当前用户)",
+    )
+    parser.add_argument(
+        "--tool",
+        default="darkhunter",
+        help="元信息: 工具来源 (默认 darkhunter)",
+    )
+    parser.add_argument(
+        "--scan-start-time",
+        default="N/A",
+        help="元信息: 扫描开始时间 (默认 N/A)",
+    )
+    parser.add_argument(
+        "--scan-end-time",
+        default=None,
+        help="元信息: 扫描结束时间 (默认当前时间)",
+    )
+    return parser
+
+
+def _default_output_path(results_dir: Path, fmt: str) -> Path:
+    """根据结果目录和格式生成默认输出路径.
+
+    :param results_dir: 扫描结果目录.
+    :param fmt: 目标格式 (html/json/md).
+    :return: 默认输出路径.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return results_dir / f"darkhunter_report_{timestamp}.{fmt}"
+
+
+def main() -> None:
+    """``report`` CLI 入口.
+
+    :return: None. 失败时 ``sys.exit(1)``.
+    """
+    parser = build_parser()
+    args = parser.parse_args()
+
+    results_dir = Path(args.results_dir)
+    output_path = Path(args.output) if args.output else _default_output_path(
+        results_dir,
+        args.format,
+    )
+    metadata = {
+        "scan_start_time": args.scan_start_time,
+        "scan_end_time": args.scan_end_time or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "operator": args.operator or os.environ.get("USERNAME") or os.environ.get("USER") or "unknown",
+        "target_range": args.target_range,
+        "tool": args.tool,
+    }
+
+    try:
+        written_path = generate_report(
+            results_dir=results_dir,
+            output_path=output_path,
+            fmt=args.format,
+            metadata=metadata,
+        )
+    except Exception as e:
+        print(
+            f"[report] failed: {type(e).__name__}: {e}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    print(f"[report] generated: {written_path}")
+
+
+if __name__ == "__main__":
+    main()

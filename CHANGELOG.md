@@ -7,6 +7,48 @@ DarkHunter 所有显著变更记录于此。
 
 ---
 
+## [v3.0.1.x] - 2026-07-01  🛠️ WebUI P2 batch 修缺补强: Cancel 真接入 + UX 增强 + 视觉补强 (4 项落地, dirty 累积等下次 v3.1 commit)
+
+WebUI 批次 1 (4 recon 工具) 主体功能已落地, 上轮"精致/极简/详尽"审视暴露 4 大缺口, 本批 4 项全修. 主 Agent 阶段 0+3 集成 + 2 个 Subagent (A 后端 + B 前端/视觉) 并行实施. **dirty 不 commit**, 等下次 v3.1 大版本评审.
+
+### Fixed
+
+| ID | 文件 | 改动 |
+|----|------|------|
+| **Bug #6 收尾** | `webui/app.py:96-110` | `/health` token bypass 已在 working tree (2026-07-01 修); 阶段 0 跑 `verify_round_webui_e2e.py` case_10 验证仍绿 (`/health` 无 token 200) |
+| **P0 Cancel** | `webui/models/job.py:35-39` + `webui/services/job_manager.py:224-252` | JobStatus 加 `CANCELLING` + `CANCELLED` 2 值; `stop()` 拆两阶段 (CANCELLING → 推 WS `cancelling` 帧 → 调 `_runner.stop()` → CANCELLED); `_run` CancelledError 翻 CANCELLED; `_load_existing` 孤儿 PENDING/RUNNING 标 CANCELLED (webui 重启 = 用户视角主动取消, D8) |
+| **P0 Cancel REST 暴露** | `webui/api/jobs.py` | 新增 `DELETE /api/v1/jobs/{job_id}` (200 `{cancelled: true}` / 404 / 409); 走 `manager.stop()` |
+| **P0 Cancel WS + UI** | `webui/ws/jobs.py` + `webui/static/js/jobs_ws.js` + `webui/templates/jobs/detail.html` | WS 兼容 `cancelling`/`cancelled` 帧; 前端加 Cancel 按钮 (`id="cancel-btn"`, status ∈ {PENDING, RUNNING} 才显示) + JS 调 `DELETE /api/v1/jobs/{id}` + 5s keepalive 改 `done/error/cancelled` 都 close + 末尾导出 `window.cancelJob` helper |
+| **P0 R1 收尾守护** | `webui/services/job_manager.py::_run_inner.stream` | 自然收尾时 status 已是 CANCELLING/CANCELLED 不再覆盖 SUCCESS/FAILED — 防止异步收尾抢回 STOP() 写的中态 |
+| **P1 表单 UX** | `webui/templates/jobs/new.html` + `webui/static/js/jobs_ws.js setupJobFormBridge` | submit 后按钮 disable + inline spinner; 必填字段 on-blur 校验 (红框 + 必填提示); 错误/成功走 `showToast()` CustomEvent 替代 inline alert (toast helper 派发到 `#toast-container`) |
+| **P1 结果摘要** | `webui/templates/jobs/detail.html:69-99` | 进度区下 + 日志区之间加 `结果摘要` info-card (status ∈ {SUCCESS, FAILED, CANCELLED} 才显示): 状态 / 退出码 / 输出文件 / SUCCESS 时含"查看详细结果"按钮 |
+| **P2 CSS tokens** | `webui/static/css/main.css` (485 行, 替换为 :root + 32 个 var) | `:root` 抽 32 个 design token (`--color-bg-0..3` / `--color-fg-0..3` / `--color-border` / `--color-accent` / `--color-success` / `--color-warn` / `--color-danger` / `--color-cancelling` / `--color-cancelled` / `--space-1..4` / `--radius-1..3` / `--font-size-1..4` / `--shadow-1`); 237 处 hex 替换为 `var(--...)`; 视觉 100% 等价 (R3 蓝绿部署简化决定走 git 回滚兜底) |
+| **P2 Toast + Spinner + Skeleton** | `webui/static/css/main.css` + `webui/templates/base.html` | 加 `.toast*` 系列 + 进出动画 (在 `#toast-container` 容器, `aria-live="polite"`); `.spinner` / `.spinner-lg` CSS only 三色 border 旋转; `.skeleton` 背景渐变 pulse; `.btn-danger` 红底; `.btn[disabled]` 灰 + cursor not-allowed |
+| **P2 状态徽章扩展** | `webui/static/css/main.css` | 加 `.status-CANCELLING` (灰紫 `#6f42c1`) + `.status-CANCELLED` (中性灰 `#495057`) |
+| **P2 品牌资产** | `webui/static/img/{logo.svg, icons.svg}` (新) + `webui/static/favicon.ico` (新) + `webui/templates/base.html` | logo 24x24 几何; icons 8 symbol sprite (cancel/play/stop/check/warning/error/info/list); favicon.ico 197B 多尺寸 (16/32/48 Pillow 生成); base.html 加 favicon link + brand logo img + toast-container + loading-overlay |
+| **P2 按钮加 icon** | `webui/templates/{index, jobs/list}.html` + `webui/templates/jobs/detail.html` | 新建任务按钮 `icon-play` / 详情按钮 `icon-info` / 列表过滤 `icon-check` / 摘要查看 `icon-list` |
+
+### Verified
+
+- **`tests/verify_round_webui_e2e.py`** → **10/12 PASS** (同 Phase 0 基线; 2 个既有问题 case_8.pages Content-Type + case_11.real scan-dir 性能未引入本批)
+- **`tests/verify_round_webui_playwright.py`** → **2/12 PASS** (既有 Playwright V2 case; 10 个 FAIL 跟 `docs/test/WebUI_Defect_Report.md` 测试基础设施 bug #2-5 重叠, 本批未引入)
+- **`tests/verify_round_webui_click.py`** → **1/14 PASS** (同样跟测试 infra bug #2-5 重叠, 本批未引入)
+- **`tests/verify_round_webui_cancel.py`** (新, 6 case) → **6/6 PASS** (cancel 真停功能全套验证)
+- **`tests/verify_round_webui_tokens.py`** (新, 4 case) → **4/4 PASS** (CSS tokens + icons sprite + logo + favicon 资源 + ICO magic bytes)
+- **`tests/verify_webui_schema.py`** → **8/8 PASS** (修了 1 项本批 JobStatus 5→7 态的 test 演进)
+- **`tests/verify_webui_startup/subprocess/query/auth/form/regression.py`** → **同 baseline FAIL on `darkhunter-webui.exe` PATH** (Defect_Report #1, scripts/ PATH 不可见, 走 uvicorn in-process 规避, 长期修复需 dev ops)
+- **Visual sanity** → 启 uvicorn :8870, `GET /` 200 text/html + brand-logo + toast-container + icon-play; `GET /jobs` 200 text/html; `GET /jobs/new?tool=scan-port` 200 text/html + blur-validate; `GET /static/css/main.css` 200 + 32 tokens + 237 var() refs; `GET /static/img/icons.svg` 200 + 8 symbols; `GET /static/img/logo.svg` 200; `GET /static/favicon.ico` 200 + magic `00 00 01 00`
+
+### Notes
+
+- **不 commit 不 push**: per `project-commit-strategy-v3-only-2026-06-30`, 本批 dirty 累积等下次 v3.1 大版本评审一并 commit+tag+push
+- **新 Subagent 拆分模式 (A 后端 + B 前端 并行) 走通**: 严格隔离 (A 不动 jobs_ws.js setupJobFormBridge / B 不动 onMessage + page-header-actions), `webui/CANCEL_BTN_ANCHOR.md` 写锚点, 主 Agent 阶段 3 diff 兜底
+- **风险 R1 (双重 persist) 落地**: stop() 入口**先**翻 CANCELLING + `_persist` 再 cancel task, 保证最终盘 = CANCELLED; `_run_inner.stream` 自然收尾守护不抢回中态
+- **R3 蓝绿部署简化**: 不引入 main.v2.css opt-in, 直接替换为 token 化版本; 视觉 100% 等价, 走 git 回滚兜底
+- **WS auth 在 --token 模式下不强制** — 留 P2 backlog (决策 D4: 危害面窄, 加强制会破 verify 用例, 跟 WS auth 真实采用一起评估)
+
+---
+
 ## [3.0.1] - 2026-06-30  🧹 v3.0.1 P3 backlog 清理: **12 项 LOW/PLAUSIBLE/KL 全修** (1 项留 v3.0.1.x 加 dnslib), 跨模块 0 回归
 
 v3.0.0 release 后剩余 P3 backlog (12 项 LOW/PLAUSIBLE/KL), 用户 2026-06-30 明确 "修剩余 P3 backlog"。本次主 Agent 串行 3 批处理 (Batch-1 7 易修 + Batch-2 5 中难度 + Batch-3 1 高风险 + 1 留 known limitation), bump **v3.0.0 → v3.0.1** (patch bump, 跨 12 项 cleanup 但语义不变)。
@@ -56,6 +98,28 @@ Batch-3 B-KL-1 相关 verify             12 passed (ssh1/round2/proxy1 + 4 web_v
 
 - **B-KL-3 socks5h dnslib DNS 名对比**: `dnslib` 包未安装, 引入需 `requirements.txt` 加 `dnslib>=2.0` + 完整 mock server + 跨 Python 兼容测试. 留 v3.0.1.x 单独 PR
 - v3.0.0 沿用 8 项 (C-KL-1/2/3/4 + A-KL-2/3/4~10 + B-KL-2 + GH Actions matrix 本地不可跑)
+
+### Fixed — P0-2 Chain 闭环收尾 (本批次, v3.0.1.x)
+
+v2.1.0 P0-2 release notes 承诺 scan-fingerprint --auto-pivot / scan-port --brute-then 闭环, 但 2 个 chain hook (scan_fingerprint.py:538 / scan_port.py:658) 留 # TODO: 实际调... 6 个 release 期间一直只打日志 + 审计, 没真调 brute 子进程。本次收尾, 新建单点派发器真打通 chain。
+
+| ID | 文件 | 改动 |
+|----|------|------|
+| **Chain-#1** | `recon/scan_fingerprint.py:538` | `--auto-pivot --pivot-confirm yes` 后真派发 web-brute 子进程 (走新 `tools/chain_runner.dispatch_brute`), outcome 落 audit |
+| **Chain-#2** | `recon/scan_port.py:658` | `--brute-then` 走 `pivot_table.lookup_pivot()` 解决 MariaDB/Apache Tomcat 别名后派发对应 brute, outcome 落 audit |
+| **Chain-#3** | `tools/chain_runner.py` (新, ~440 行) | 单点派发器: argv 拼装 / 临时 cred 文件 (mysql/ssh/smb/web: U+PASS, redis: -PASS+--username, mssql/postgres/mongodb: -C TSV) / 子进程 timeout=60s / 4 态 outcome 落 audit_log / Web CMS 9 项硬编码 success-string 查表 (RuoYi/WordPress/ThinkPHP/Laravel/Drupal/Joomla/Tomcat/Jenkins/RabbitMQ) / WAF 强制 off 防 input() 阻塞 / Windows CREATE_NO_WINDOW 防 cmd 弹窗 |
+| **Chain-#4** | `tests/conftest.py` | 加 `target_88_66_alive` fixture (3 ports check) + `pyproject.toml` 注册 `requires_target` marker |
+| **Chain-#5** | `tests/verify_round_chain.py` (新, ~370 行) | 9 case + 7 pytest 函数: 静态 (C1-C3) + mock (C4-C6) + 88.66 e2e (C7-C9) 全 PASS, 子进程 timeout 边界 case 覆盖 |
+
+**Why**:
+- v2.1.0 ~ v3.0.1 6 个 release 都没补这 2 个 TODO, chain hook 实际是空操作
+- 用户开 `--auto-pivot --pivot-confirm` TTY 输 yes 后, 凭据落审计但没真打 → 用户以为跑了实际没跑, 安全工具的"可追溯"承诺失效
+- 闭环后, chain 真打 brute 子进程, outcome (success / not_found / failed) 落 audit, 工具行为跟文档承诺对齐
+
+**How to apply**:
+- chain 是单凭据 confirm 用, 不是字典爆破 (字典走 brute-reuse / brute --threads N)
+- `--waf-mode off` 强制跳过 WAF 探测, 因非 TTY 没法走 input() 询问; 7 个 WAF-capable brute 强制传, 其它不传
+- 临时 cred 文件必清 (`try/finally` + `Path.unlink(missing_ok=True)`), --output jsonl 留调试
 
 ### 沿用 v3.0.0 commit 策略
 

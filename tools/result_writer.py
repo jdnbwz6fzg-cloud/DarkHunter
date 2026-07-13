@@ -9,6 +9,7 @@
 """
 import logging
 import os
+import csv
 import subprocess
 import sys
 
@@ -33,17 +34,18 @@ def mask_credential(value, keep_full: bool = False):
 
 
 def _tighten_windows_acl(filepath: str) -> None:
-    """NTFS 上把文件 ACL 收紧为仅当前用户可读写(替代无效的 0o600 位)
+    """NTFS 上把文件 ACL 收紧为仅当前用户可修改(替代无效的 0o600 位)
 
     POSIX 走 os.open(..., 0o600) 已生效;Windows 上 os.open 的 mode 参数被
     静默忽略(0o600 等于 0o777 与默认无差),此处用 icacls 关掉继承并只授
-    当前用户 R+W。
+    当前用户 M(Modify)。Modify 允许当前用户重命名/替换自己创建的敏感
+    文件, 支持 Job JSON 的原子 ``replace`` 重写, 不扩大到其他用户可读。
     """
-    user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-    if not user:
+    principal = _current_windows_principal()
+    if not principal:
         return
-    # /inheritance:r 移除继承; /grant:r 替换匹配项; (R,W) 仅读写,无修改/删除/执行
-    cmd = ["icacls", filepath, "/inheritance:r", "/grant:r", f"{user}:(R,W)"]
+    # /inheritance:r 移除继承; /grant:r 替换匹配项; M 仅授予当前用户修改权限
+    cmd = ["icacls", filepath, "/inheritance:r", "/grant:r", f"{principal}:(M)"]
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=5
@@ -54,6 +56,38 @@ def _tighten_windows_acl(filepath: str) -> None:
             )
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         logger.debug(f"icacls 不可用: {e}")
+
+
+def _current_windows_principal() -> str:
+    """返回可传给 ``icacls /grant`` 的当前 Windows 主体.
+
+    :return: 优先返回 ``*SID`` (避免中文用户名 codepage 乱码), 失败时回退用户名.
+    """
+    try:
+        result = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0:
+            rows = list(csv.reader(result.stdout.splitlines()))
+            if rows and len(rows[0]) >= 2 and rows[0][1].startswith("S-"):
+                return "*" + rows[0][1]
+    except (csv.Error, FileNotFoundError, subprocess.TimeoutExpired) as e:
+        logger.debug(f"whoami SID 获取失败: {e}")
+    return os.environ.get("USERNAME") or os.environ.get("USER") or ""
+
+
+def tighten_file_permissions(filepath: str) -> None:
+    """Tighten a sensitive output file to current-user read/write.
+
+    :param filepath: Target file path whose permissions should be tightened.
+    :return: None.
+    :raises OSError: POSIX chmod errors are raised to callers that choose strict handling.
+    """
+    if sys.platform == "win32":
+        _tighten_windows_acl(filepath)
+        return
+    os.chmod(filepath, 0o600)
 
 
 def save_result(filepath, content):

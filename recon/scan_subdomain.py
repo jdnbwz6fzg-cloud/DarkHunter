@@ -23,6 +23,7 @@ import ipaddress
 import logging
 import os
 import sys
+from typing import Dict, List, Optional, Tuple
 
 from recon.common import run_scan
 from setting import color
@@ -66,7 +67,7 @@ def _ensure_stderr_handler() -> None:
 # --tier presets: maps tier name -> wordlist path. Missing file falls back
 # to BUILTIN_PREFIXES with a warning. Default = wydomain3000 (15x coverage
 # vs the previous top200; 国内广泛使用的子域名字典, 覆盖国内业务命名).
-TIER_PATHS: dict[str, object] = {
+TIER_PATHS: Dict[str, object] = {
     "top200": PATH_SUBDOMAINS_TOP200,
     "wydomain3000": PATH_SUBDOMAINS_WYDOMAIN_3000,
 }
@@ -74,7 +75,7 @@ TIER_DEFAULT = "wydomain3000"
 
 # Built-in common subdomain prefixes (covers business, ops, test, mail, CDN).
 # All entries are ASCII; deduplicated via dict.fromkeys at module load.
-_BUILTIN_PREFIXES_RAW: list[str] = [
+_BUILTIN_PREFIXES_RAW: List[str] = [
     # 业务
     "www", "mail", "email", "webmail", "smtp", "pop", "pop3", "imap",
     "ftp", "sftp", "ssh", "vpn", "remote", "rdp",
@@ -121,10 +122,10 @@ _BUILTIN_PREFIXES_RAW: list[str] = [
 # (load_lines / load_subdomains already dedupe via _clean_lines, but the raw
 # fallback list lives outside dict_loader and would otherwise carry dupes like
 # the historical 'wiki' duplicate.)
-BUILTIN_PREFIXES: list[str] = list(dict.fromkeys(_BUILTIN_PREFIXES_RAW))
+BUILTIN_PREFIXES: List[str] = list(dict.fromkeys(_BUILTIN_PREFIXES_RAW))
 
 
-def _load_prefixes(args) -> list[str]:
+def _load_prefixes(args) -> List[str]:
     """加载子域名前缀列表
     优先级: --wordlist > --tier 字典 > BUILTIN_PREFIXES fallback
     """
@@ -158,7 +159,7 @@ def _load_prefixes(args) -> list[str]:
     return prefixes
 
 
-def _normalize_host(host: str) -> tuple[str | None, str]:
+def _normalize_host(host: str) -> Tuple[Optional[str], str]:
     """规范化 + 校验主域;非法返 (None, reason)
 
     Returns:
@@ -193,7 +194,7 @@ def _normalize_host(host: str) -> tuple[str | None, str]:
     return h, ""
 
 
-def _build_subdomains(host: str, prefixes: list[str]) -> list[str]:
+def _build_subdomains(host: str, prefixes: List[str]) -> List[str]:
     """拼接 prefix.host 候选并去重。
 
     _normalize_host 是 host 校验的单一入口;之前版本在两处做 strip/validate

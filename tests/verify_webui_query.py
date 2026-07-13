@@ -23,7 +23,9 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -33,9 +35,9 @@ import urllib.request
 from pathlib import Path
 from typing import List, Optional
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IS_WINDOWS = sys.platform.startswith("win")
@@ -117,14 +119,27 @@ def _kill_port(port: int) -> None:
             pass
 
 
-def _check_webui_ready() -> bool:
+def _check_webui_ready() -> int:
+    """Check WebUI imports and runtime dependencies.
+
+    :return: 0 importable, 1 project import failure, 2 missing dependency.
+    """
+    for module_name in ("fastapi", "pydantic", "uvicorn"):
+        if importlib.util.find_spec(module_name) is None:
+            print(f"  [skip] {module_name} 未安装")
+            return 2
     try:
         import webui  # noqa: F401
         import webui.services.credential_mask  # noqa: F401
-        return True
+        return 0
     except ImportError as e:
-        print(f"  [skip] webui 导入失败: {e}")
-        return False
+        print(f"  FAIL: webui 导入失败: {e}")
+        return 1
+
+
+def _check_console_script(cmd: str) -> bool:
+    """Return True when a console script is registered on PATH."""
+    return shutil.which(cmd) is not None
 
 
 def _wait_job_done(host: str, port: int, job_id: str,
@@ -140,14 +155,107 @@ def _wait_job_done(host: str, port: int, job_id: str,
     return None
 
 
-def test_verify_webui_query() -> int:
+def _check_sensitive_argv_masking(jobs_dir: Path) -> bool:
+    """Verify job argv masking across display dicts and persisted JSON.
+
+    :param jobs_dir: Temporary verify jobs directory.
+    :return: True when argv secrets are masked and port short option remains visible.
+    """
+    from webui.config import WebUIConfig
+    from webui.services.credential_mask import mask_argv
+    from webui.services.job_manager import JobManager, JobRecord, to_job_response
+
+    secret = "secret123"
+    token = "tok_abcdef"
+    args = [
+        "-H", "127.0.0.1",
+        "-p", "22,80",
+        "--password", secret,
+        "--token=" + token,
+        "--password-transform", "none",
+        "-PASS", "wordlists/passwd.txt",
+    ]
+    masked = mask_argv(args)
+    if secret in masked or token in " ".join(masked):
+        print(f"  FAIL: mask_argv 未遮蔽敏感值: {masked!r}")
+        return False
+    if masked[masked.index("-p") + 1] != "22,80":
+        print(f"  FAIL: scan-port -p 被误遮蔽: {masked!r}")
+        return False
+    if masked[masked.index("--password-transform") + 1] != "none":
+        print(f"  FAIL: --password-transform 被误遮蔽: {masked!r}")
+        return False
+
+    record = JobRecord(id="verifyargvmask", tool="scan-port", args=list(args))
+    persisted = record.to_persisted_dict()
+    response = to_job_response(record)
+    if record.args != args:
+        print("  FAIL: JobRecord 内存原始 args 被改动")
+        return False
+    rendered = json.dumps({"persisted": persisted, "response": response}, ensure_ascii=False)
+    if secret in rendered or token in rendered:
+        print(f"  FAIL: JobRecord/API dict 仍含明文 argv: {rendered}")
+        return False
+
+    mask_dir = jobs_dir / "argv_mask"
+    mask_dir.mkdir(parents=True, exist_ok=True)
+    manager = JobManager(WebUIConfig(jobs_dir=str(mask_dir)))
+    manager._persist(record)  # private by design; verify locks the persistence contract.
+    job_json = mask_dir / f"{record.id}.json"
+    raw_text = job_json.read_text(encoding="utf-8")
+    if secret in raw_text or token in raw_text:
+        print(f"  FAIL: job JSON 仍含明文 argv: {raw_text}")
+        return False
+    if not IS_WINDOWS:
+        mode = job_json.stat().st_mode & 0o777
+        if mode != 0o600:
+            print(f"  FAIL: job JSON mode={oct(mode)}, 期望 0o600")
+            return False
+
+    legacy = {
+        "id": "legacyargvmask",
+        "tool": "scan-port",
+        "args": ["--password", secret, "-p", "443"],
+        "status": "SUCCESS",
+        "created_at": "2026-07-03T00:00:00",
+        "started_at": None,
+        "finished_at": None,
+        "exit_code": 0,
+        "output_file": None,
+        "progress": None,
+    }
+    legacy_path = mask_dir / "legacyargvmask.json"
+    legacy_path.write_text(json.dumps(legacy, ensure_ascii=False, indent=2), encoding="utf-8")
+    loader = JobManager(WebUIConfig(jobs_dir=str(mask_dir)))
+    loader._load_existing()  # old JSON compatibility: load and rewrite masked.
+    legacy_text = legacy_path.read_text(encoding="utf-8")
+    if secret in legacy_text:
+        print(f"  FAIL: 老 job JSON 加载后未写回脱敏版: {legacy_text}")
+        return False
+    print("  OK: argv 脱敏覆盖 JSON/API/display, 且 -p 端口保持明文")
+    return True
+
+
+def main() -> int:
+    """Main verify flow.
+
+    :return: 0 PASS, 1 FAIL, 2 SKIP.
+    """
     _print_section("verify_webui_query — 任务列表 / 详情 / 结果 + mask (Round 4)")
 
-    if not _check_webui_ready():
-        return 2
-
+    ready_rc = _check_webui_ready()
+    if ready_rc != 0:
+        return ready_rc
     jobs_dir = PROJECT_ROOT / "data" / "verify_query_jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
+
+    print("\n[0/10] 本地 argv/JSON/API 脱敏契约检查")
+    if not _check_sensitive_argv_masking(jobs_dir):
+        return 1
+
+    if not _check_console_script("darkhunter-webui"):
+        print("  [skip] darkhunter-webui console_script 未注册 (pip install -e .)")
+        return 2
 
     # 1. 启动
     print(f"\n[1/10] 启动 darkhunter-webui --port {TEST_PORT}")
@@ -354,10 +462,14 @@ def test_verify_webui_query() -> int:
     return 0
 
 
+def test_verify_webui_query() -> None:
+    """Pytest entry: skip only when WebUI query environment is unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("WebUI query environment unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        rc = test_verify_webui_query()
-        sys.exit(rc)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

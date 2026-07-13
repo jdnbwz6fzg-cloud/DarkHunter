@@ -31,6 +31,18 @@ For authorized testing only — unauthorized scanning is illegal.
   -v/--verbose  显示 INFO 进度日志 (老行为, 大字典数排查时打开).
   --quiet     完全静音所有 logger, 连 ERROR 都不打 (适合重定向到文件).
   ERROR/WARNING 永远可见 (除非 --quiet).
+
+默认超时 (2026-07-01 Bug #7 改): --timeout 5s→1.5s, --max-errors 100→50.
+  单 IP / 网关无 HTTP 服务场景下, 50 次连续 UNREACHABLE 触发 run_scan
+  提前 abort, 避免线程全卡住跑 11 分钟. 目录扫描对 1.5s 容忍合理.
+
+默认 wall-clock 上限 (2026-07-01 Bug #7 二轮改): 加 --max-runtime
+  (秒, 默认 None 不启用) 兜底. 单 IP / 死 IP 场景下, max-errors=50
+  理论上 50*1.5/threads=1.5s 就该 abort, 但 executor 调度 + callback
+  累计延迟 + state_db 初始化, 实际可能跑 90s+ 还卡住. --max-runtime
+  强制 wall-clock 上限, 到点 set stop_flag, 主循环下次 as_completed
+  触发时 cancel pending futures, 已飞 probe 跑完 (最坏等 --timeout).
+  旧调用方 0 行为变化 (默认 None).
 """
 from __future__ import annotations
 import argparse
@@ -39,6 +51,7 @@ import logging
 import os
 import sys
 import urllib.parse
+from typing import Dict, List, Optional, Set
 
 from recon.common import run_scan
 from setting import color
@@ -77,13 +90,14 @@ def _ensure_stderr_handler() -> None:
         stream=sys.stderr,
     )
 
-MAX_ERRORS_DEFAULT = 100
+MAX_ERRORS_DEFAULT = 50  # Bug #7 修复 (2026-07-01): 100→50, 50 UNREACHABLE 提前 abort,
+                          # 单 IP / 死 IP / 网关无 HTTP 服务场景避免线程全卡住超时
 THREADS_DEFAULT = 50  # urllib 串行发包, 默认 50 线程防被 ban
 
 # --profile presets: each maps a profile name to a list of wordlist files
 # to merge. Missing files are skipped with a warning (graceful degradation).
 # --profile all = full coverage (~1700 unique paths in current wordlists/).
-PROFILE_PATHS: dict[str, list] = {
+PROFILE_PATHS: Dict[str, List[object]] = {
     "web": [PATH_DIRS_1000],
     "api": [PATH_DIRS_API],
     "springboot": [PATH_DIRS_SPRINGBOOT],
@@ -93,7 +107,7 @@ PROFILE_DEFAULT = "all"
 
 # 内置常见后台/敏感路径(每行带前导 /, 与用户字典格式对齐)
 # 仅在所有字典文件全部缺失时作为最后 fallback 使用。
-BUILTIN_PATHS: list[str] = [
+BUILTIN_PATHS: List[str] = [
     "/admin/", "/administrator/", "/login/", "/login.php", "/admin.php",
     "/wp-admin/", "/wp-login.php", "/manager/", "/manage/", "/console/",
     "/phpmyadmin/", "/pma/", "/mysql/", "/adminer.php", "/adminer/",
@@ -124,7 +138,7 @@ def _resolve_port(port: int, scheme: str) -> int:
     return 443 if scheme == "https" else 80
 
 
-def _resolve_scheme(scheme: str | None, port: int) -> str:
+def _resolve_scheme(scheme: Optional[str], port: int) -> str:
     """Resolve the URL scheme from --scheme / --port.
 
     :param scheme: explicit scheme from CLI; None means "auto"
@@ -136,7 +150,7 @@ def _resolve_scheme(scheme: str | None, port: int) -> str:
     return "https" if port == 443 else "http"
 
 
-def _load_profile(profile: str) -> list[str]:
+def _load_profile(profile: str) -> List[str]:
     """Load and merge all wordlists for a given profile.
 
     Each file is loaded independently; missing files are warned and skipped.
@@ -144,10 +158,10 @@ def _load_profile(profile: str) -> list[str]:
     file merging needs an extra pass).
     """
     paths_to_load = PROFILE_PATHS.get(profile, [])
-    merged: list[str] = []
-    seen: set[str] = set()
-    loaded_files: list[str] = []
-    skipped_files: list[str] = []
+    merged: List[str] = []
+    seen: Set[str] = set()
+    loaded_files: List[str] = []
+    skipped_files: List[str] = []
     for p in paths_to_load:
         try:
             chunk = load_dirs(p)
@@ -168,7 +182,7 @@ def _load_profile(profile: str) -> list[str]:
     return merged
 
 
-def _load_paths(args) -> list[str]:
+def _load_paths(args) -> List[str]:
     """加载路径列表
     优先级: --wordlist > --profile 字典合并 > BUILTIN_PATHS fallback
     """
@@ -289,6 +303,11 @@ def _validate_runtime_args(args) -> None:
         logger.error(
             f"--max-errors 必须 >= 1 (传入: {args.max_errors}, "
             f"0/负数会让首次 ERROR 立即停止扫描)"
+        )
+        sys.exit(2)
+    if args.max_runtime is not None and args.max_runtime <= 0:
+        logger.error(
+            f"--max-runtime 必须 > 0 秒 (传入: {args.max_runtime})"
         )
         sys.exit(2)
 
@@ -423,14 +442,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "指定后覆盖 --profile)")
     p.add_argument("-t", "--threads", type=int, default=THREADS_DEFAULT,
                    help=f"并发线程数 (默认 {THREADS_DEFAULT})")
-    p.add_argument("--timeout", type=float, default=5.0,
-                   help="单次请求超时秒数 (默认 5)")
+    p.add_argument("--timeout", type=float, default=1.5,
+                   help="单次请求超时秒数 (默认 1.5; Bug #7 修复 5→1.5, "
+                        "单 IP / 死 IP 场景避免线程全卡住)")
     p.add_argument("--delay", type=float, default=0,
                    help="每次尝试间隔秒数 (per-worker jitter, "
                         "默认 0, 推荐 0.1 防封)")
     p.add_argument("--max-errors", type=int, default=MAX_ERRORS_DEFAULT,
                    help=f"协议错误累计上限 (默认 {MAX_ERRORS_DEFAULT}, "
                         f"跟 run_scan 共用同一计数器)")
+    p.add_argument("--max-runtime", type=float, default=None,
+                   help="总 wall-clock 上限秒数 (Bug #7 二轮: 到点强制 abort, "
+                        "单 IP / 死 IP 场景避免线程卡住跑超时)")
     p.add_argument("--ua", default=DEFAULT_UA, help="自定义 User-Agent")
     p.add_argument("--no-401-as-found", action="store_true",
                    help="401/403 不当 FOUND (降噪, "
@@ -579,6 +602,7 @@ def main():
         state_db=args.resume or args.state_output,
         state_cli_name="scan-dir",
         state_extra=(("profile", args.profile), ("no_401_as_found", bool(args.no_401_as_found))),
+        max_runtime=args.max_runtime,  # Bug #7 二轮: 总时间上限
     )
     # 落盘: 写格式化命中行, 每行一条 (与 scan-host/scan-subdomain 对齐).
     # 修 Bug E 配套: save_result 内部 swallow OSError 静默 exit 0, 加

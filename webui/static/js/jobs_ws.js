@@ -8,9 +8,13 @@
  * 设计要点:
  *   - 浏览器原生 WebSocket, 不引外部库 (sockjs / ws-client).
  *   - onMessage 回调收到 ProgressEvent {type, timestamp, data}:
- *       type ∈ {'snapshot', 'progress', 'log', 'done', 'error'}.
- *   - done/error 事件 5s 后自动 close, 跟 server 端 _DONE_KEEPALIVE_SECONDS 对齐.
+ *       type ∈ {'snapshot', 'progress', 'log', 'done', 'error', 'cancelling', 'cancelled'}.
+ *   - done/error/cancelled 事件 5s 后自动 close, 跟 server 端 _DONE_KEEPALIVE_SECONDS 对齐.
  *   - 错误仅 console.error, 不抛异常破坏 UI (避免 htmx swap 失败).
+ *
+ * 区域约定 (P2 Cancel batch, subagent A, 2026-07-01):
+ *   - onMessage 区 (38-59) + 末尾 window.cancelJob export = Subagent A 负责.
+ *   - setupJobFormBridge / watchJobForm (84-152) = Subagent B 负责, 严禁触碰.
  */
 
 (function(global) {
@@ -50,8 +54,8 @@
             } catch (err) {
                 console.error('onMessage 回调异常:', err);
             }
-            // done / error 之后 5s 自动关闭 (跟 server 5s keepalive 对齐).
-            if (ev && (ev.type === 'done' || ev.type === 'error')) {
+            // done / error / cancelled 之后 5s 自动关闭 (跟 server 5s keepalive 对齐).
+            if (ev && (ev.type === 'done' || ev.type === 'error' || ev.type === 'cancelled')) {
                 setTimeout(function() {
                     try { ws.close(); } catch (e) { /* ignore */ }
                 }, 5000);
@@ -73,6 +77,7 @@
     }
 
     global.connectJobWs = connectJobWs;
+    global.showToast = showToast;  // P2 UX batch (2026-07-02): 全局暴露, 列表页清空按钮复用
 
     // === Bug #14 兜底: HTMX form-urlencoded → JSON ===
     // htmx 默认 hx-post 把 form 编码成 application/x-www-form-urlencoded,
@@ -81,6 +86,24 @@
     // 会忽略后期修改, 仍走 form 序列化), 所以直接拦 form submit, 阻止
     // htmx 默认行为, 用 fetch 发 JSON. 触发自定义 'jobform:submitted' 事件
     // 让内联脚本 (jobs/new.html) 接管跳转/错误展示.
+    // === Toast helper (新增 2026-07-01) ===
+    function showToast(type, msg) {
+        var container = document.getElementById('toast-container');
+        if (!container) {
+            // fallback: 容器还没渲染 (极少, base.html 已加)
+            alert(msg);
+            return;
+        }
+        var toast = document.createElement('div');
+        toast.className = 'toast toast-' + type;
+        toast.textContent = msg;
+        container.appendChild(toast);
+        setTimeout(function() {
+            toast.classList.add('fade-out');
+            setTimeout(function() { toast.remove(); }, 300);
+        }, 3000);
+    }
+
     function setupJobFormBridge() {
         var form = document.getElementById('job-form');
         if (!form || form.__jobFormBridge) return;
@@ -89,6 +112,15 @@
             evt.preventDefault();
             evt.stopPropagation();
             try {
+                // submit 时禁用 submit 按钮 + 插入 inline spinner
+                var submitBtn = form.querySelector('button[type=submit]');
+                var originalLabel = null;
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    originalLabel = submitBtn.innerHTML;
+                    submitBtn.innerHTML = '提交中<span class="spinner-inline"></span>';
+                }
+
                 // 1. 收集 form 字段
                 var tool = null;
                 var args = [];
@@ -120,14 +152,35 @@
                         return { status: r.status, body: text, contentType: r.headers.get('Content-Type') };
                     });
                 }).then(function(res) {
-                    // 3. 派发自定义事件让 new.html 内联脚本处理跳转/错误
+                    // 3a. 显示 toast (UX 增强, 替代 inline alert)
+                    if (res.status === 201) {
+                        showToast('success', '已创建任务, 跳转详情...');
+                    } else if (res.status === 422 || res.status === 400) {
+                        showToast('error', '参数错误 (' + res.status + ')');
+                    } else if (res.status === 409) {
+                        showToast('warn', '服务忙 (409)');
+                    } else {
+                        showToast('error', '请求失败 (' + res.status + ')');
+                    }
+                    // 3b. 派发自定义事件让 new.html 内联脚本处理跳转/详情展示 (保留)
                     var evt2 = new CustomEvent('jobform:submitted', { detail: res });
                     document.body.dispatchEvent(evt2);
+                    // 恢复按钮 (出错留本页要恢复; 成功 400ms 后跳页, 不恢复也无所谓)
+                    if (submitBtn && res.status !== 201) {
+                        submitBtn.disabled = false;
+                        submitBtn.innerHTML = originalLabel;
+                    }
                 }).catch(function(err) {
+                    showToast('error', '网络错误: ' + err.message);
                     var evt2 = new CustomEvent('jobform:submitted', {
                         detail: { status: 0, body: 'NETWORK_ERROR: ' + err.message }
                     });
                     document.body.dispatchEvent(evt2);
+                    // 恢复按钮 (catch 路径必留本页)
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.innerHTML = originalLabel;
+                    }
                 });
             } catch (e) {
                 console.warn('job-form bridge 异常:', e);
@@ -157,4 +210,17 @@
     } else {
         watchJobForm();
     }
+
+    // === P2 Cancel batch (subagent A, 2026-07-01): 公开 cancelJob helper ===
+    // 任意页面可调: window.cancelJob(jobId) → DELETE /api/v1/jobs/{id} → {status, body}.
+    global.cancelJob = function(jobId) {
+        return fetch('/api/v1/jobs/' + jobId, {
+            method: 'DELETE',
+            headers: {'Accept': 'application/json'}
+        }).then(function(r) {
+            return r.json().then(function(j) {
+                return {status: r.status, body: j};
+            });
+        });
+    };
 })(typeof window !== 'undefined' ? window : globalThis);

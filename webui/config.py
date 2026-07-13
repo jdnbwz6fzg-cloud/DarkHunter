@@ -24,8 +24,8 @@ class WebUIConfig:
 
     :param host: 监听地址, 默认 127.0.0.1 (本地开发); 局域网用 0.0.0.0.
     :param port: 监听端口, 默认 8765 (避开 Yakit 8080 / 内网常用 8000 / 9000).
-    :param auth_token: 启用后所有 /api/* 必须带 ``Authorization: Bearer <token>``;
-        留空 = 不鉴权 (仅本地开发).
+    :param auth_token: 启用后 API 可带 ``Authorization: Bearer <token>``,
+        浏览器登录后走签名 cookie; 留空 = 不鉴权 (仅本地开发).
     :param jobs_dir: 任务状态 JSON 文件持久化目录; 启动时自动 ``mkdir -p``.
     :param max_concurrent: 同时运行的最大子进程数 (asyncio.Semaphore),
         防 brute 200 线程 × N 把底层资源耗尽.
@@ -55,7 +55,7 @@ class WebUIConfig:
         )
         parser.add_argument("--host", default="127.0.0.1", help="监听地址 (默认 127.0.0.1)")
         parser.add_argument("--port", type=int, default=8765, help="端口 (默认 8765)")
-        parser.add_argument("--token", default=None, help="鉴权 Bearer Token (启用后强制)")
+        parser.add_argument("--token", default=None, help="WebUI 鉴权 token (API Bearer / 浏览器登录)")
         parser.add_argument("--jobs-dir", default="./data/webui_jobs/", help="任务状态持久化目录")
         parser.add_argument("--max-concurrent", type=int, default=3, help="最大并发任务数")
         args = parser.parse_args(argv)

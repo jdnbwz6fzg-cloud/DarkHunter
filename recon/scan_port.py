@@ -645,7 +645,7 @@ def main():
                     continue
                 cprint(
                     f"[chain] --brute-then 调 {_svc_name}-brute 跑 {_host_port_str} "
-                    f"(version={_ver or '?'}, 实跑留 TODO)",
+                    f"(version={_ver or '?'})",
                     color='green',
                 )
                 log_chain_event(
@@ -655,7 +655,54 @@ def main():
                     [],
                     'confirmed',
                 )
-                # TODO: 实际调对应 brute (mysql-brute / redis-brute / ssh-brute / ...)
+                # P0-2 闭环 (v3.0.1.x Chain-#2): 走 pivot_table 查 svc_name → brute_module
+                # (解决 MariaDB → mysql_brute / Apache Tomcat → web_brute 别名),
+                # 拿默认凭据后派发对应 brute 子进程.
+                try:
+                    from recon.tools.pivot_table import lookup_pivot, apply_default_creds
+                    from tools.chain_runner import dispatch_brute
+
+                    _rules = lookup_pivot(_svc_name, _ver or None)
+                    if not _rules:
+                        cprint(
+                            f"[chain] --brute-then 跳过 {_host_port_str}: {_svc_name} (无 pivot 规则)",
+                            color='yellow',
+                        )
+                        log_chain_event(
+                            '--brute-then', _host_port_str, f"{_svc_name} {_ver}".strip(),
+                            [], 'failed', {'reason': 'no_pivot_rule'},
+                        )
+                        continue
+                    _rule = _rules[0]  # priority 升序第一条
+                    _brute_module = _rule['brute_module']
+                    _creds = apply_default_creds(_svc_name, _ver or None)
+                    if not _creds:
+                        log_chain_event(
+                            '--brute-then', _host_port_str, f"{_svc_name} {_ver}".strip(),
+                            [], 'failed', {'reason': 'no_creds'},
+                        )
+                        continue
+                    _creds_used = _creds[:max(1, getattr(args, 'max_pivot_targets', 10))]
+
+                    _dispatch = dispatch_brute(
+                        trigger_flag='--brute-then',
+                        target=_host_port_str,
+                        brute_module=_brute_module,
+                        creds=_creds_used,
+                        extra_flags={
+                            'cms_name': _svc_name,
+                            'pivot_path': _rule.get('brute_path', ''),
+                            'version': _ver or '',
+                        },
+                    )
+                    cprint(
+                        f"[chain] --brute-then 派发 {_host_port_str} ({_svc_name} {_ver}) "
+                        f"-> {_brute_module} outcome={_dispatch.outcome} "
+                        f"rc={_dispatch.rc} reason={_dispatch.reason}",
+                        color='green' if _dispatch.outcome == 'success' else 'yellow',
+                    )
+                except Exception as _e:  # noqa: BLE001 — chain 派发失败不阻断主流程
+                    logger.debug(f"[chain] --brute-then dispatch_brute 失败 (不阻断): {_e}")
         except (OSError, ValueError, KeyError, AttributeError) as e:
             logger.debug(f"[chain] --brute-then 触发失败 (不阻断): {e}")
         except Exception as e:  # noqa: BLE001  # 兜底: 任何未预期异常都不阻断 scan 主流程

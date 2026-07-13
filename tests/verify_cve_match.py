@@ -19,10 +19,11 @@
 from __future__ import annotations
 import os
 import sys
+from pathlib import Path
 from typing import List, Tuple
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 from tools.cve_match import lookup, reset_cache  # noqa: E402
 TEST_CASES: Tuple[Tuple[str, str], ...] = (
     ("OpenSSH", "7.4"),
@@ -85,7 +86,7 @@ def _verify_cwd_independent() -> bool:
     finally:
         os.chdir(cwd_orig)
         reset_cache()
-def test_verify_cve_match():
+def main() -> int:
     """验证主流程.
     :return: 0 全部 PASS / 0 hits (静默降级);
              1 任一 case 命中 < 3/5 或 cwd-independent FAIL.
@@ -103,16 +104,27 @@ def test_verify_cve_match():
     if section1_hits == 0:
         # 全部静默降级 (规则表缺失 / 加载失败)
         print("All cases returned empty -> rules table missing/empty, SKIP")
-        return  # 静默降级 — pytest 下不抛, 视为 SKIP (跟原 return 0 一致)
-    assert section1_hits >= 3, f"section 1 hits {section1_hits} < 3/{len(TEST_CASES)}"
+        return 2
+    if section1_hits < 3:
+        print(f"FAIL: section 1 hits {section1_hits} < 3/{len(TEST_CASES)}")
+        return 1
     # === Section 2: cwd-independent (新行为, 2026-06-28 bug fix 后必有) ===
     section2_ok = _verify_cwd_independent()
-    assert section2_ok, "cwd-independent regression"
+    if not section2_ok:
+        print("FAIL: cwd-independent regression")
+        return 1
     print(f"PASS (>= 3/{len(TEST_CASES)} + cwd-independent)")
+    return 0
+
+
+def test_verify_cve_match() -> None:
+    """Pytest entry: skip only when the CVE rule environment is unavailable."""
+    rc = main()
+    if rc == 2:
+        import pytest
+        pytest.skip("CVE rules unavailable")
+    assert rc == 0
+
+
 if __name__ == "__main__":
-    try:
-        test_verify_cve_match()
-        sys.exit(0)
-    except AssertionError as e:
-        print(f"FAIL: {e}", file=sys.stderr)
-        sys.exit(1)
+    sys.exit(main())

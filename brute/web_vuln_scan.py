@@ -416,9 +416,14 @@ def load_detect_fn(vuln_type: str):
 # ============================================================
 # 端口预检 (与 web-brute / mysql 统一走 net_utils.precheck_port)
 # ============================================================
-def precheck_target(target: str) -> tuple:
+def precheck_target(target: str, skip_connect: bool = False) -> tuple:
     """预检 target 是否可达, 返回 (host, port).
 
+    ``--dry-run`` 只打印 payload, 不应真的发网络请求; 该模式下允许跳过 connect
+    precheck, 仅保留 URL 解析.
+
+    :param target: 目标 URL.
+    :param skip_connect: True 时只解析 host/port, 不做 connect 预检.
     :raises SystemExit: 1 (端口不通)
 
     【Round 4 修复】precheck_port 返回 False (不抛错), 需显式判定返回值
@@ -426,6 +431,9 @@ def precheck_target(target: str) -> tuple:
     parsed = urlparse(target)  # P3 B-017: 走 _parse_target_url 重构 (暂保留 urlparse 兼容)
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if skip_connect:
+        logger.info(f"[+] dry-run 跳过端口预检 {host}:{port}")
+        return host, port
     try:
         # 复用 mysql/ssh/redis/web_brute 的 precheck_port
         from tools.net_utils import precheck_port
@@ -506,7 +514,7 @@ def run_scan(args, vuln_types: list) -> list:
 
     :return: VulnResult 列表
     """
-    host, port = precheck_target(args.target)
+    host, port = precheck_target(args.target, skip_connect=args.dry_run)
 
     # H2 修复: --exploit on 时打印 WARNING banner (防 argparse 自动 help 时 user 漏看)
     if args.exploit == "on":
